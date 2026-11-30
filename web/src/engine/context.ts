@@ -19,7 +19,7 @@ export type Ctx = {
   location?: string;       // this call's location (the tool's location argument), else the user's default
   fanout: { ids: Set<string>; t0: number };   // per-record call budget window (per user)
   /** This user's caches (never shared between users): live property lists and unit address directories per location. */
-  cache: { props: Map<string, [number, unknown]>; units: Map<string, [number, unknown]>; aliasesRebuilt: boolean };
+  cache: { props: Map<string, [number, unknown]>; units: Map<string, [number, unknown]>; aliasesRebuilt: boolean; paramsShown: Map<string, number> };
 };
 
 /** int(env) >= 1, else the default (server.py _env_int). */
@@ -40,6 +40,6 @@ export function makeCtx(o: { root: string; dataDir?: string; hosted?: boolean; e
     maxRows, maxRowsHard: Math.max(maxRows, envInt(env, "RM_MAX_ROWS_HARD", 20000)),
     fanoutBudget: /^\s*[+-]?\d+\s*$/.test(env.RM_FANOUT_BUDGET ?? "") ? parseInt(env.RM_FANOUT_BUDGET!, 10) : 50,
     now: o.now ?? (() => new Date()), rmGet: o.rmGet, fanout: { ids: new Set(), t0: 0 },
-    cache: { props: new Map(), units: new Map(), aliasesRebuilt: false },
+    cache: { props: new Map(), units: new Map(), aliasesRebuilt: false, paramsShown: new Map() },
   };
 }

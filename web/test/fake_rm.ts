@@ -1,7 +1,7 @@
 // @ts-nocheck -- test data, not product code
 // Fake Rent Manager for the engine tests (invented data): paging, x-total-results, out-of-memory answers, 204, single objects, errors.
 import http from "node:http";
-const mk = (n, f) => Array.from({ length: n }, (_, i) => f(i + 1));
+const mk = (n, f) => Array.from({ length: n }, (_, i) => { const v = f(i + 1); return typeof v === "string" ? v : JSON.stringify(v); });
 const addr = (Street, City = "Springfield", State = "IL", PostalCode = "62701") => ({ Street, City, State, PostalCode });
 const PROPS = [
   [1, "Sample Court", "SC", true, "Alpha Holdings LLC", null, addr("123 Elm Street"), ["Pat Owner"]],
@@ -45,6 +45,17 @@ export async function startFakeRm(): Promise<{ server: http.Server; url: string 
   const server = http.createServer((req, res) => {
   const u = new URL(req.url, "http://x"), p = u.pathname, q = u.searchParams;
   const send = (s, b, h = {}) => { res.writeHead(s, { "content-type": "application/json", ...h }); res.end(b); };
+  const rr = /^\/Reports\/(\d+)\/RunReport$/.exec(p);
+  if (rr) {
+    const RID = {"data": "5", "basis": "38", "doc": "7", "oom": "9", "noprop": "1", "empty": "10"}, id = rr[1], prm = q.get("parameters") || "";
+    if (id === RID.doc) return send(500, '{"DeveloperMessage":"Report Workflow can not be returned as JSON."}');
+    if (id === RID.oom) return send(500, '{"Message":"System.OutOfMemoryException"}');
+    if (id === RID.empty) return send(204, "");
+    const m = /Prop(?:erty|Owner)IDs,\(([\d,]+)\)/.exec(prm), only = m ? m[1].split(",").map(Number) : null;
+    const rows = mk(18, (i) => ({ PropertyID: (i % 6) + 1, Unit: `U${i}`, Rent: [1200.0, 950.5, 0, 25][i % 4], Balance: (i % 5) * 10.125, Tenant: i % 7 ? `T${i}` : null }))
+      .map((r) => JSON.parse(r)).filter((r) => !only || only.includes(r.PropertyID));
+    return send(200, JSON.stringify({ Grid1: rows, Grid2: [{ Total: rows.length, Echo: prm.slice(0, 40) }], Note: "x" }));
+  }
   if (p === "/Empty") return send(204, "");
   if (p === "/Units/5") return send(200, '{"UnitID":5,"Name":"U-5","Rent":1200.0}');
   if (p === "/Err") return send(400, '{"ModelState":{"filters":["bad filter a","bad filter b"],"x":"one"}}');

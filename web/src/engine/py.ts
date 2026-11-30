@@ -88,6 +88,7 @@ export function repr(v: Cell | undefined): string {
   if (typeof v === "string") return strRepr(v);
   if (Array.isArray(v)) return `[${v.map(repr).join(", ")}]`;
   if (v instanceof Map) return `{${[...v].map(([k, x]) => `${strRepr(k)}: ${repr(x)}`).join(", ")}}`;
+  if (typeof v === "object") return repr(new Map(Object.entries(v as object)) as Dict);   // a plain object reads like a dict
   return pyStr(v);
 }
 
