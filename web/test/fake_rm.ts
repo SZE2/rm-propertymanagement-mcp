@@ -1,7 +1,30 @@
+// @ts-nocheck -- test data, not product code
 // Fake Rent Manager for the engine tests (invented data): paging, x-total-results, out-of-memory answers, 204, single objects, errors.
 import http from "node:http";
-const mk = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i + 1));
-const DATA: Record<string, string[]> = {
+const mk = (n, f) => Array.from({ length: n }, (_, i) => f(i + 1));
+const addr = (Street, City = "Springfield", State = "IL", PostalCode = "62701") => ({ Street, City, State, PostalCode });
+const PROPS = [
+  [1, "Sample Court", "SC", true, "Alpha Holdings LLC", null, addr("123 Elm Street"), ["Pat Owner"]],
+  [2, "Maple Commons", "MC", true, "Beta Partners LLC", "", addr("400 Main Street"), ["Alpha Holdings LLC"]],
+  [3, "Cedar Row", "CR", true, "Gamma Realty LLC", null, null, []],
+  [4, "Birch Place", "BP", true, "Delta LLC", null, addr("77 Oak Avenue"), []],
+  [5, "Oak Court Apartments", "OCA", true, "Alpha Holdings LLC", null, addr("15 Pine St"), []],
+  [6, "Alder", "ALD", true, "Epsilon LLC", null, addr("1 Alder Way"), []],
+  [7, "Alder Commons", "ALC", true, "Zeta LLC", null, addr("2 Alder Way"), []],
+  [8, "Old Mill", "OM", false, "Alpha Holdings LLC", null, addr("5 Mill Rd"), []],
+  [9, "Riverside Lofts", "RL", true, "Theta Properties Inc", null, addr("910 Willow Rd"), ["Pat Owner", "Pat Owner", ""]],
+  [10, "North Tower", "NT", true, null, null, addr("12 North St", null, null, null), []],
+  [11, "Caf\u00e9 Plaza", "CP", true, "Iota LLC", null, addr("8 Rue St"), [{ DisplayName: "Kim Owner" }]],
+  [12, "", "", true, null, null, null, []],
+].map(([PropertyID, Name, ShortName, IsActive, BillingName1, BillingName2, PrimaryAddress, owners]) => JSON.stringify({ PropertyID, Name, ShortName, IsActive,
+  BillingName1, BillingName2, PrimaryAddress, BillingAddress: PropertyID === 3 ? addr("9 Bill St") : null, CurrentOwners: owners.map((o) => (typeof o === "string" ? { Name: o } : o)) }));
+const UNIT_STREETS = { 1: "15 Pine St #2", 3: "910 Willow Rd Apt ", 4: "500 Main St", 5: "15 Pine St Unit ", 9: "910 Willow Road", 2: null };
+const unitAddr = (row) => { const u = JSON.parse(row), st = UNIT_STREETS[u.PropertyID];
+  if (st === undefined || (st === null)) return JSON.stringify({ ...u, PrimaryAddress: null });
+  return JSON.stringify({ ...u, PrimaryAddress: { Street: st.endsWith(" ") ? st + (u.UnitID % 5) + "B" : st, City: "Springfield", State: "IL" } }); };
+const DATA = {
+  "/Properties": PROPS,
+  "/Owners": mk(3, (i) => JSON.stringify({ OwnerID: i, Name: ["Pat Owner", "Alpha Holdings LLC", null][i - 1] })),
   "/Units": mk(2345, (i) => `{"UnitID":${i},"Name":"U-${i}","Rent":${1200 + (i % 7) * 0.5}${i % 7 === 0 ? ".0" : ""},"PropertyID":${(i % 9) + 1}}`),
   "/Tenants": mk(1500, (i) => `{"TenantID":${i},"Name":"T${i}","Balance":${(i % 13) * 10.25}}`),
   "/Charges": mk(700, (i) => `{"ChargeID":${i},"Amount":${i}.0}`),
@@ -10,10 +33,10 @@ const DATA: Record<string, string[]> = {
 };
 const OOM = '{"Message":"An error has occurred.","DeveloperMessage":"Exception of type System.OutOfMemoryException was thrown."}';
 /** Starts it on a free port; returns { server, url }. */
-export async function startFakeRm() {
+export async function startFakeRm(): Promise<{ server: http.Server; url: string }> {
   const server = http.createServer((req, res) => {
-  const u = new URL(req.url!, "http://x"), p = u.pathname, q = u.searchParams;
-  const send = (s: number, b: string, h: Record<string, string> = {}) => { res.writeHead(s, { "content-type": "application/json", ...h }); res.end(b); };
+  const u = new URL(req.url, "http://x"), p = u.pathname, q = u.searchParams;
+  const send = (s, b, h = {}) => { res.writeHead(s, { "content-type": "application/json", ...h }); res.end(b); };
   if (p === "/Empty") return send(204, "");
   if (p === "/Units/5") return send(200, '{"UnitID":5,"Name":"U-5","Rent":1200.0}');
   if (p === "/Err") return send(400, '{"ModelState":{"filters":["bad filter a","bad filter b"],"x":"one"}}');
@@ -23,7 +46,7 @@ export async function startFakeRm() {
   const size = Number(q.get("pageSize") || 1000), page = Number(q.get("pageNumber") || 1);
   if (p === "/Tenants" && size > 250) return send(500, OOM);
   if (p === "/Charges" && page >= 3 && size > 50) return send(500, OOM);
-  let list = rows;
+  let list = p === "/Units" && (q.get("embeds") || "").includes("PrimaryAddress") ? rows.map(unitAddr) : rows;
   if (q.get("orderingOptions") === "Name" && p === "/Units") list = [...rows].reverse();
   const slice = list.slice((page - 1) * size, page * size);
   if (!slice.length) return send(204, "");
