@@ -47,7 +47,16 @@ export async function startFakeRm(): Promise<{ server: http.Server; url: string 
   const send = (s, b, h = {}) => { res.writeHead(s, { "content-type": "application/json", ...h }); res.end(b); };
   const rr = /^\/Reports\/(\d+)\/RunReport$/.exec(p);
   if (rr) {
+    const opt = q.get("getOptions") || "";
     const RID = {"data": "5", "basis": "38", "doc": "7", "oom": "9", "noprop": "1", "empty": "10"}, id = rr[1], prm = q.get("parameters") || "";
+    if (opt) {   // PDF: 5 streams it; 38 gives a same-host URL; 1 gives a foreign URL; others fail; 10 has no data
+      const pdf = (n) => { res.writeHead(200, { "content-type": "application/pdf" }); res.end(Buffer.from("%PDF-1.4\n" + "x".repeat(n) + "\n%%EOF")); };
+      if (id === RID.empty) return send(204, "");
+      if (opt === "ReturnPDFStream") return id === RID.data ? pdf(3000 + prm.length) : send(400, '{"Message":"Stream not supported   for this\n report"}');
+      if (id === RID.basis) return send(200, JSON.stringify(`http://${req.headers.host}/Reports/Files/doc.pdf?t=a+b&n=1`));
+      if (id === RID.noprop) return send(200, '"https://files.example.com/x.pdf"');
+      return send(500, '{"DeveloperMessage":"no pdf"}');
+    }
     if (id === RID.doc) return send(500, '{"DeveloperMessage":"Report Workflow can not be returned as JSON."}');
     if (id === RID.oom) return send(500, '{"Message":"System.OutOfMemoryException"}');
     if (id === RID.empty) return send(204, "");
@@ -56,6 +65,7 @@ export async function startFakeRm(): Promise<{ server: http.Server; url: string 
       .map((r) => JSON.parse(r)).filter((r) => !only || only.includes(r.PropertyID));
     return send(200, JSON.stringify({ Grid1: rows, Grid2: [{ Total: rows.length, Echo: prm.slice(0, 40) }], Note: "x" }));
   }
+  if (p === "/Reports/Files/doc.pdf") { res.writeHead(200, { "content-type": "application/pdf" }); return res.end(Buffer.from("%PDF-1.7\n" + "y".repeat(5000) + (q.get("t") || ""))); }
   if (p === "/Empty") return send(204, "");
   if (p === "/Units/5") return send(200, '{"UnitID":5,"Name":"U-5","Rent":1200.0}');
   if (p === "/Err") return send(400, '{"ModelState":{"filters":["bad filter a","bad filter b"],"x":"one"}}');

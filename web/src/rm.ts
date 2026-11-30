@@ -48,7 +48,7 @@ export type RmFor = (company: string) => RmClient;
 
 export interface RmOptions { baseUrl: string; allow: RegExp; timeoutMs?: number; ratePerSec?: number; fetchImpl?: typeof fetch }
 export interface RmResponse { status: number; headers: Headers; body: unknown }
-export type GetOpts = { params?: Record<string, unknown>; location?: string; timeoutMs?: number; text?: boolean };
+export type GetOpts = { params?: Record<string, unknown>; location?: string; timeoutMs?: number; text?: boolean; bytes?: boolean; rawQuery?: string };
 
 export class RmClient {
   private o: Required<Omit<RmOptions, "fetchImpl">> & { fetchImpl: typeof fetch };
@@ -71,7 +71,7 @@ export class RmClient {
       if (!/^\d{1,9}$/.test(opts.location)) throw new RmError("bad location id");
       headers["x-rm12api-locationid"] = opts.location;
     }
-    const q = urlencode(opts.params ?? {}), url = this.o.baseUrl + p + (q ? `?${q}` : "");
+    const q = opts.rawQuery ?? urlencode(opts.params ?? {}), url = this.o.baseUrl + p + (q ? `?${q}` : "");   // rawQuery: a link Rent Manager gave us, sent as is
     for (let attempt = 0, r429 = 0; ; attempt++) {
       let r: Response;
       try { r = await this.send("GET", url, headers, undefined, opts.timeoutMs); }
@@ -83,6 +83,7 @@ export class RmClient {
       if (r.status === 401) throw new SessionExpired();
       if (r.status === 429 && r429++ < 5) { await sleep(retryAfter(r.headers)); continue; }
       if ([502, 503, 504].includes(r.status) && attempt === 0) { await sleep(1000); continue; }
+      if (opts.bytes) return { status: r.status, headers: r.headers, body: new Uint8Array(await r.arrayBuffer()) };
       const t = (await r.text()).replace(/^\uFEFF/, "");
       return { status: r.status, headers: r.headers, body: opts.text ? t : parse(t) };
     }

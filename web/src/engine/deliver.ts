@@ -96,6 +96,8 @@ const FILE_HINT = "Show this file to the user in the chat if you can: use your f
 const HOSTED_FILE_HINT = "Give the user the download link above (it is their file, valid for up to 4 hours while they stay connected; ask again for a fresh link). " +
   "Do not say it is attached or uploaded. If the user wants you to read or work on the file's contents, call the same " +
   "tool again with embed=true: the file is then included for you (it uses a lot of context).";
+/** The reminder under saved files: hosted users get a download link, local users a path on their own computer. */
+export const fileHint = (ctx: Ctx) => (ctx.hosted ? HOSTED_FILE_HINT : FILE_HINT);
 /** 'File: <absolute path>' per saved file, then one reminder line (hosted: the server turns each path into a download link). */
 export function fileLines(ctx: Ctx, paths: (string | null | undefined)[], hint = true): string {
   const lines = paths.filter((p): p is string => Boolean(p)).map((p) => `File: ${path.resolve(p)}`);

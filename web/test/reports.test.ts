@@ -10,6 +10,7 @@ import { startFakeRm } from "./fake_rm.ts";
 import { parseJson, dumps, type Cell, type Dict } from "../src/engine/py.ts";
 import { makeCtx } from "../src/engine/context.ts";
 import { buildReportParams, reportBy, tListReports, tReportInfo, tRunReport } from "../src/engine/reports.ts";
+import { tReportPdf } from "../src/engine/pdf.ts";
 import { ToolError } from "../src/engine/errors.ts";
 import { RmClient } from "../src/rm.ts";
 
@@ -34,6 +35,14 @@ test("reports match the recorded answers", { skip: !existsSync(path.join(ROOT, "
       const [rid, kw] = (c as Dict).get("args") as [string, Dict];
       const o: Record<string, unknown> = Object.fromEntries([...kw].map(([k, v]) => [k, typeof v === "bigint" ? Number(v) : k === "rename" && v instanceof Map ? Object.fromEntries(v) : v]));
       const got = await errT(async () => (await tRunReport(ctx, rid, o)).replace(/\(\d+\.\ds,/g, "(<T>s,").replaceAll(ctx.outDir, "<OUT>").replace(/\d{8}-\d{6}(-\d+)?/g, "<STAMP>"));
+      assert.equal(dumps(got), dumps(want), dumps(c));
+    }
+    const pctx = makeCtx({ root: ROOT, dataDir: mkdtempSync(path.join(tmpdir(), "rmr-")), hosted: true, now: NOW, rmBase: url,
+      rmGet: async (p, q, o) => { const r = await rm.get(p, "t", { params: q, timeoutMs: o.timeoutMs, text: !o.bytes, bytes: o.bytes, rawQuery: o.rawQuery });
+        return o.bytes ? { status: r.status, headers: r.headers, text: "", bytes: r.body as Uint8Array } : { status: r.status, headers: r.headers, text: r.body as string }; } });
+    for (const [c, want] of golden("t_report_pdf.json")) {
+      const a = c as Cell[];
+      const got = await errT(async () => (await tReportPdf(pctx, a[0], a[1] ?? "", a[2] ?? "", (a[3] as string) ?? "")).replace(/\d+\.\ds\b/g, "<T>s").replaceAll(pctx.outDir, "<OUT>").replace(/\d{8}-\d{6}(-\d+)?/g, "<STAMP>"));
       assert.equal(dumps(got), dumps(want), dumps(c));
     }
   } finally { server.close(); }

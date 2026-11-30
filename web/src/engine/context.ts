@@ -15,7 +15,9 @@ export type Ctx = {
   fanoutBudget: number;
   now: () => Date;
   /** One GET to Rent Manager as this user (read-only, allowlisted, throttled), body as text. Missing = no Rent Manager access. */
-  rmGet?: (path: string, params: Record<string, string>, o: { timeoutMs?: number; location?: string }) => Promise<{ status: number; headers: Headers; text: string }>;
+  rmGet?: (path: string, params: Record<string, string>, o: { timeoutMs?: number; location?: string; bytes?: boolean; rawQuery?: string }) =>
+    Promise<{ status: number; headers: Headers; text: string; bytes?: Uint8Array }>;
+  rmBase?: string;         // the Rent Manager base URL (a PDF link Rent Manager returns is fetched only from this host)
   location?: string;       // this call's location (the tool's location argument), else the user's default
   fanout: { ids: Set<string>; t0: number };   // per-record call budget window (per user)
   /** This user's caches (never shared between users): live property lists and unit address directories per location. */
@@ -29,7 +31,7 @@ export function envInt(env: NodeJS.ProcessEnv, name: string, dflt: number): numb
   return /^\s*[+-]?\d+\s*$/.test(v) ? Math.max(1, parseInt(v, 10)) : dflt;
 }
 
-export function makeCtx(o: { root: string; dataDir?: string; hosted?: boolean; env?: NodeJS.ProcessEnv; now?: () => Date; rmGet?: Ctx["rmGet"] }): Ctx {
+export function makeCtx(o: { root: string; dataDir?: string; hosted?: boolean; env?: NodeJS.ProcessEnv; now?: () => Date; rmGet?: Ctx["rmGet"]; rmBase?: string }): Ctx {
   const env = o.env ?? {}, hosted = Boolean(o.hosted), dataDir = o.dataDir ?? o.root, maxRows = envInt(env, "RM_MAX_ROWS", 5000);
   const dm = (env.RM_DELIVERY ?? "auto").trim().toLowerCase();
   return {
@@ -39,7 +41,7 @@ export function makeCtx(o: { root: string; dataDir?: string; hosted?: boolean; e
     bigRows: envInt(env, "RM_BIG_ROWS", 1000), sampleRows: envInt(env, "RM_SAMPLE_ROWS", 10),
     maxRows, maxRowsHard: Math.max(maxRows, envInt(env, "RM_MAX_ROWS_HARD", 20000)),
     fanoutBudget: /^\s*[+-]?\d+\s*$/.test(env.RM_FANOUT_BUDGET ?? "") ? parseInt(env.RM_FANOUT_BUDGET!, 10) : 50,
-    now: o.now ?? (() => new Date()), rmGet: o.rmGet, fanout: { ids: new Set(), t0: 0 },
+    now: o.now ?? (() => new Date()), rmGet: o.rmGet, rmBase: o.rmBase, fanout: { ids: new Set(), t0: 0 },
     cache: { props: new Map(), units: new Map(), aliasesRebuilt: false, paramsShown: new Map() },
   };
 }
