@@ -23,8 +23,8 @@ Verified on Windows, 2026-10-18: ChatGPT web connected a private plugin through 
 ## Does NOT work
 | Where | Why |
 |---|---|
-| A normal chat in the Claude MOBILE app | Cloud chats connect from Anthropic's servers and cannot reach a program on your computer. |
-| claude.ai in a web browser | Same reason. Why, and what it would take: [WEB-CHAT.md](WEB-CHAT.md). |
+| A normal chat in the Claude MOBILE app | Cloud chats connect from Anthropic's servers and cannot reach a program on your computer. Use a hosted server instead (below). |
+| claude.ai in a web browser | Same reason. Use a hosted server instead (below). |
 | ChatGPT web/mobile or cloud execution using only this local configuration | These do not inherit the local desktop connection. Remote access is a separate integration. |
 | Gemini, Grok and other assistants | No setup guide or client verification is provided. |
 | Any use when your computer is off or asleep | The server is a process on that computer. |
@@ -51,3 +51,7 @@ Verified on Windows, 2026-10-18: ChatGPT web connected a private plugin through 
 
 ## Found a problem?
 Reports go through GitHub issues only (no email). Ask your Claude to file a bug or feature request for you: see [Bugs and feature requests](../CLAUDE.md#bugs-and-feature-requests-github-issues-only). It shows you the text first and removes names and numbers before sending.
+
+## Hosted web server (0.20.0-beta)
+
+The same tools, run as a web server ([HOSTING.md](HOSTING.md)). claude.ai, the Claude phone app, ChatGPT (developer mode connector) and Claude Code connect by URL; each person signs in with their own Rent Manager login on the server's own page, so Rent Manager decides what each one sees. Verified 2026-11 on a staging server: claude.ai (sign-in, reads, table cards) and a real-browser sign-in test (reads and a PDF link). Claude Code by URL is untested. ChatGPT: registration and sign-in paths are tested offline; a live ChatGPT session is not yet verified.

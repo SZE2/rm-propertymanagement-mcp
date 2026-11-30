@@ -7,6 +7,29 @@ On 2026-10-19 the public git history was reset to start at 0.10.0-beta. The entr
 
 ## [Unreleased]
 
+## [0.20.0-beta] - 2026-11-30
+
+This release moves the project onto the new official MCP SDK (TypeScript, protocol 2026-07-28), bringing it up to date with what Claude and ChatGPT now support. It is the first release with interactive features: answers can arrive as live table and chart cards in the chat instead of plain text. It also includes every improvement made to `main` since 0.10.0-beta (summary at the end). The local server works as before; Python stays its only requirement there.
+
+- Added: a hosted web server (`web/`, `Dockerfile`, [docs/HOSTING.md](docs/HOSTING.md)) on the official TypeScript MCP SDK. claude.ai, the Claude phone app, ChatGPT and Claude Code connect by URL. Every person signs in with their own Rent Manager login on the server's own page (OAuth 2.1, PKCE, dynamic client registration); the chat app never sees the password, and Rent Manager decides what each person sees. Each user types their company code, so one server serves several companies. Invite-only by default (`RM_WEB_ALLOWED_USERS`).
+- Added (hosted): stored logins encrypted at rest and renewed silently; a changed password asks the user to sign in again, with a one-time link where the app supports it.
+- Added (hosted): read-only enforced twice, in the TypeScript client and in the engine: GET requests to documented reads plus the one login call, no method-override headers; action-named endpoints are refused even when listed as reads.
+- Added (hosted): per-user isolation of results, files, caches and engine processes, proven by two-user tests.
+- Added (hosted): an interactive table card (MCP Apps) for recipes, reports and queries: headline answer, formatted money, dates and yes/no, financial statements as an indented account tree, aging bars, occupancy and ranking bars, the assistant's notes at the bottom.
+- Added (hosted): PDFs and attachments as signed download links that work until the user disconnects or for 4 hours, whichever is first; `embed=true` attaches the file for the assistant.
+- Added (hosted): six ready-made prompts (vacant units, who owes rent, rent roll PDF, leases expiring, profit and loss, property snapshot) with property auto-complete; `send_feedback` for bug reports from the chat; `company_guide` for a company's own property nicknames (kept on the server's private volume, never in the repo).
+- Added: `resolve` finds a property from its owner LLC, its address or any unit's street address (St/Street, unit numbers and filler words ignored); a different house number is never a confident match. Unit addresses are read once (one paged `GET /Units`) and kept in memory for 4 hours. Local users get this too.
+- Changed: the engine keeps its Rent Manager connection open between requests, and caches the live property list for 15 minutes; both make every call faster, locally too.
+- Fixed: `doctor.py` validates every recipe mark when `post.mark` is a list (was a false FAIL on `occupancy_summary`).
+
+Also in this release, from `main` since 0.10.0-beta (details under 0.11.0-beta):
+- The new MCP protocol (2026-07-28, stateless) alongside the older one, and skills over MCP: seven built-in Rent Manager workflows the assistant can read.
+- Occupancy no longer counts offline or down units as occupied; they get their own column.
+- Reports that Rent Manager only produces as documents now point to the PDF instead of failing.
+- Fewer dead ends in free queries: sorting, grouping and filtering on embedded columns work; sub-resources and singular/plural slips are recognised; clearer replies when a filter is too broad or a column name is wrong.
+- Known-bad Rent Manager filters (RecurringCharges by PropertyID or TenantID) are refused before sending, with the filters that work.
+- `run_recipe` checks argument names up front and lists the right ones.
+
 ## [0.11.0-beta] - 2026-11-30
 
 Last stable release of the local-only server (Python, stdio). The next release adds the hosted web server.
@@ -96,6 +119,7 @@ First public release. Unofficial, read-only, beta.
 
 Before this release the project went through internal development iterations (labelled v1 to v10 in private notes). They were never published and are not part of the public version history.
 
-[Unreleased]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.11.0-beta...HEAD
+[Unreleased]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.20.0-beta...HEAD
+[0.20.0-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.11.0-beta...v0.20.0-beta
 [0.11.0-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.10.0-beta...v0.11.0-beta
 [0.10.0-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/releases/tag/v0.10.0-beta

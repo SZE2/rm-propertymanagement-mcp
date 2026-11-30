@@ -4,7 +4,9 @@ Ask your AI assistant questions about your **Rent Manager** data and get live an
 
 > "Who is behind on rent at Oak Court?" - "Which units are vacant?" - "Make a PDF rent roll for these three properties." - "Find the lease PDF for unit 204 and check the rent."
 
-It is a small program that runs **on your own computer** and lets Claude or ChatGPT look at your Rent Manager account. It can only **read**, never change anything.
+It runs in one of two ways, and it can only **read**, never change anything:
+- **On your own computer** (this guide): Claude Desktop, Cowork, Claude Code, ChatGPT desktop, Codex, Hermes. Needs Python.
+- **As a hosted web server** (new in 0.20.0-beta): claude.ai, the Claude phone app, ChatGPT and Claude Code connect by URL, and every person signs in with their own Rent Manager login. Someone runs the server once: [docs/HOSTING.md](docs/HOSTING.md).
 
 > **Beta, unofficial.** Not made, endorsed or supported by Rent Manager. Answers can be wrong: check important numbers in Rent Manager. Known limits: [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 
@@ -15,7 +17,7 @@ It is a small program that runs **on your own computer** and lets Claude or Chat
 | **Claude** Desktop chat, **Cowork** (also from the Claude phone app while your computer is on), **Claude Code** | Yes | [Path A: Claude](#path-a-claude-anthropic) |
 | **ChatGPT** desktop app, **Codex** | Yes | [Path B: ChatGPT and Codex](#path-b-chatgpt-and-codex-openai) |
 | **ChatGPT web** | Advanced, through OpenAI's tunnel | [docs/CHATGPT.md](docs/CHATGPT.md#chatgpt-web-through-secure-mcp-tunnel) |
-| claude.ai in a browser, the normal Claude phone chat | Not yet | [Why: docs/WEB-CHAT.md](docs/WEB-CHAT.md) |
+| claude.ai in a browser, the Claude phone app, ChatGPT web | Yes, through a hosted server (beta) | [docs/HOSTING.md](docs/HOSTING.md) |
 | Gemini, Grok, others | Not set up | |
 
 More detail on what works and what is untested: [docs/WHERE-IT-WORKS.md](docs/WHERE-IT-WORKS.md).
@@ -84,6 +86,6 @@ If a tool does not appear, the app was not fully restarted. In manual permission
 Use **GitHub issues only** (no email). Ask your AI to file one: it writes a scrubbed draft (no names or amounts), shows it to you, and files it only after you say yes.
 
 ## More
-[Reference: tools, files, maintenance](docs/REFERENCE.md) - [Changelog](CHANGELOG.md) - [Known issues](KNOWN-ISSUES.md) - [Where it works](docs/WHERE-IT-WORKS.md) - [Why no claude.ai web chat](docs/WEB-CHAT.md) - [For maintainers](docs/MAINTAINING.md)
+[Reference: tools, files, maintenance](docs/REFERENCE.md) - [Changelog](CHANGELOG.md) - [Known issues](KNOWN-ISSUES.md) - [Where it works](docs/WHERE-IT-WORKS.md) - [Hosting the web server](docs/HOSTING.md) - [For maintainers](docs/MAINTAINING.md)
 
 License: MIT (see LICENSE). Rent Manager is a trademark of its owner; this project is not affiliated with it.

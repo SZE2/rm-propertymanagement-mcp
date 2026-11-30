@@ -1,0 +1,68 @@
+// Keeps each user's Rent Manager session alive with their stored (encrypted) login (docs/WEB.md "Sign-in").
+// Rent Manager ends a session after ~15 minutes idle: renew before a call when it may have lapsed, and once more when a call
+// still reports RM_SESSION_EXPIRED. A login that no longer works deletes the stored login; the caller then offers a
+// user-bound re-login link (URL-mode elicitation) or ends the grant so the next request gets 401 and the app signs in again.
+import type { OAuthStore } from "./oauth.ts";
+import { LoginRejected, type RmFor } from "./rm.ts";
+import type { Sealer } from "./seal.ts";
+import { writeSessionToken } from "./signin.ts";
+
+export const IDLE_RENEW_MS = 13 * 60_000;   // Rent Manager's idle limit is ~15 min
+export type Renewal = "ok" | "invalid" | "unavailable";
+
+export class Sessions {
+  private lastOk = new Map<string, number>();
+  private inflight = new Map<string, Promise<Renewal>>();
+  private store: OAuthStore; private sealer: Sealer; private rmFor: RmFor; private dataRoot: string;
+  logins = 0;   // for tests and the status page: how often we had to log in again
+
+  constructor(o: { store: OAuthStore; sealer: Sealer; rmFor: RmFor; dataRoot: string }) {
+    this.store = o.store; this.sealer = o.sealer; this.rmFor = o.rmFor; this.dataRoot = o.dataRoot;
+  }
+
+  /** The session token was just written (sign-in) or a call just succeeded with it. */
+  touch(userId: string) { this.lastOk.set(userId, Date.now()); }
+  forget(userId: string) { this.lastOk.delete(userId); }
+
+  /** Before a call: renew when the session may have lapsed (idle too long, or unknown after a restart). */
+  async ensure(userId: string): Promise<Renewal> {
+    const t = this.lastOk.get(userId);
+    return t !== undefined && Date.now() - t < IDLE_RENEW_MS ? "ok" : this.renew(userId);
+  }
+
+  /** Log in again with the stored login; one login at a time per user. */
+  renew(userId: string): Promise<Renewal> {
+    let p = this.inflight.get(userId);
+    if (!p) {
+      p = this.doRenew(userId).finally(() => this.inflight.delete(userId));
+      this.inflight.set(userId, p);
+    }
+    return p;
+  }
+
+  private async doRenew(userId: string): Promise<Renewal> {
+    const u = this.store.getUser(userId);
+    if (!u?.cred) return this.invalid(userId);
+    let login: { username: string; password: string };
+    try { login = this.sealer.open(userId, u.cred); } catch { return this.invalid(userId); }   // key changed or record damaged
+    try {
+      const token = await this.rmFor(u.company).login(login.username, login.password);
+      this.logins++;
+      writeSessionToken(this.dataRoot, userId, token);
+      this.touch(userId);
+      return "ok";
+    } catch (e) {
+      return e instanceof LoginRejected ? this.invalid(userId) : "unavailable";
+    }
+  }
+
+  /** The stored login no longer works: delete it. The caller then offers a re-login link (URL mode) or ends the grant. */
+  private invalid(userId: string): Renewal {
+    this.forget(userId);
+    this.store.setCred(userId, null);
+    return "invalid";
+  }
+
+  /** No re-login link possible: end every grant (next request 401, the app runs the sign-in again) and clean up. */
+  endGrant(userId: string) { this.forget(userId); this.store.revokeUser(userId); }
+}

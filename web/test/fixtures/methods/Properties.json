@@ -1,0 +1,11 @@
+[
+ {
+  "Name": "Get",
+  "HasGet": true,
+  "HasSingleGet": true,
+  "HasMultiGet": true,
+  "HasGetAll": false,
+  "IDIsParameter": true,
+  "IsWorkflowEndpoint": false
+ }
+]

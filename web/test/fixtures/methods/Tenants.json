@@ -1,0 +1,38 @@
+[
+ {
+  "Name": "Get",
+  "HasGet": true,
+  "HasSingleGet": true,
+  "HasMultiGet": true,
+  "HasGetAll": false,
+  "IDIsParameter": true,
+  "IsWorkflowEndpoint": false
+ },
+ {
+  "Name": "Post",
+  "HasGet": false,
+  "HasSingleGet": false,
+  "HasMultiGet": false,
+  "HasGetAll": false,
+  "IDIsParameter": true,
+  "IsWorkflowEndpoint": false
+ },
+ {
+  "Name": "Leases",
+  "HasGet": true,
+  "HasSingleGet": true,
+  "HasMultiGet": true,
+  "HasGetAll": false,
+  "IDIsParameter": true,
+  "IsWorkflowEndpoint": false
+ },
+ {
+  "Name": "Search",
+  "HasGet": true,
+  "HasSingleGet": true,
+  "HasMultiGet": false,
+  "HasGetAll": true,
+  "IDIsParameter": true,
+  "IsWorkflowEndpoint": false
+ }
+]

@@ -32,6 +32,9 @@ tests/test_issue_tools.py
 tests/test_mcp.py
 tests/test_recipes.py
 tests/test_unit_chunks.py
+tests/test_unit_hosted.py
+tests/test_unit_props_cache.py
+tests/test_unit_keepalive.py
 tests/test_unit_chatgpt.py
 tests/test_unit_item1.py
 tests/test_unit_item2.py
@@ -60,3 +63,22 @@ CHANGELOG.md
 AGENTS.md
 docs/MAINTAINING.md
 docs/REFERENCE.md
+docs/WEB.md
+# Hosted web server (1.0.0-beta): TypeScript on the MCP SDK, the Python engine behind it (docs/WEB.md)
+Dockerfile
+.dockerignore
+.railwayignore
+web/package.json
+web/package-lock.json
+web/tsconfig.json
+web/gate.sh
+web/src/*.ts
+web/src/tools/*.ts
+web/src/cards/*.ts
+web/src/cards/*.css
+web/src/cards/*.mjs
+web/test/*.ts
+web/test/fixtures/methods/*
+web/test/harness/*
+tests/test_unit_directory.py
+docs/HOSTING.md

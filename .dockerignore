@@ -1,0 +1,14 @@
+# Allowlist: everything is excluded unless named below (never .env, .token_cache.json, local/, out/).
+*
+!server.py
+!rm.py
+!spec_index.py
+!mcp_skills.py
+!concepts.json
+!report_keywords.json
+!recipes/
+!skills/
+!spec/
+!web/package.json
+!web/package-lock.json
+!web/src/

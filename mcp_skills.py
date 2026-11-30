@@ -16,7 +16,7 @@ import sys
 EXTENSION = "io.modelcontextprotocol/skills"
 ENABLED = os.environ.get("RM_MCP_SKILLS", "1") != "0"
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOTS = (os.path.join(HERE, "skills"), os.path.join(HERE, "local", "skills"))
+ROOTS = (os.path.join(HERE, "skills"),) + (() if os.environ.get("RM_HOSTED") == "1" else (os.path.join(HERE, "local", "skills"),))   # hosted: never serve this folder's private skills
 NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 TEXT_TYPES = {".md": "text/markdown", ".txt": "text/plain", ".json": "application/json", ".csv": "text/csv"}
 MAX_FILES, MAX_BYTES = 512, 16 * 1024 * 1024

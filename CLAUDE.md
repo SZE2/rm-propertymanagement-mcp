@@ -70,7 +70,7 @@ If an answer is empty (HTTP 204), the API user lacks a privilege or access to th
 
 ### Step 7. Tell the user
 - What it can do: financials (P&L, trial balance, GL), vacancy, delinquency, tenant history, rent roll, PDFs, lease and other file attachments (`find_attachments`, `download_file`), several locations (`locations`, `location=`), and free questions on the whole API.
-- Where it works: Claude Desktop chat, Cowork (including Cowork started from the mobile app while the computer is on), and Claude Code. It does not work in normal cloud/mobile chats or claude.ai. Details: `docs/WHERE-IT-WORKS.md`.
+- Where it works: Claude Desktop chat, Cowork (including Cowork started from the mobile app while the computer is on), and Claude Code. For claude.ai, the Claude phone app and ChatGPT web, someone must host the web server (`docs/HOSTING.md`); this local setup does not reach them. It does not work in normal cloud/mobile chats or claude.ai. Details: `docs/WHERE-IT-WORKS.md`.
 - How to report a problem (below).
 
 ## Privacy
