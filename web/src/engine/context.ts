@@ -1,0 +1,34 @@
+// Everything one user's tool call needs that is not an argument: their folders, settings and (later) their caches. One per signed-in
+// user (hosted) or one per process (local). Engine code never reads process.env or a module-level cache directly.
+import path from "node:path";
+
+export type Ctx = {
+  root: string;            // the repo: recipes/, skills/, concepts.json
+  specDir: string;         // Rent Manager's API structure
+  dataDir: string;         // out/ and local/ live here: the user's own folder when hosted, the repo locally
+  outDir: string;          // saved results (RM_OUT overrides)
+  hosted: boolean;
+  mask: boolean;           // RM_MASK_PII
+  delivery: "auto" | "mcp" | "file";
+  bigRows: number; sampleRows: number;
+  now: () => Date;
+};
+
+/** int(env) >= 1, else the default (server.py _env_int). */
+export function envInt(env: NodeJS.ProcessEnv, name: string, dflt: number): number {
+  const v = env[name] ?? "";
+  if (!v) return dflt;
+  return /^\s*[+-]?\d+\s*$/.test(v) ? Math.max(1, parseInt(v, 10)) : dflt;
+}
+
+export function makeCtx(o: { root: string; dataDir?: string; hosted?: boolean; env?: NodeJS.ProcessEnv; now?: () => Date }): Ctx {
+  const env = o.env ?? {}, hosted = Boolean(o.hosted), dataDir = o.dataDir ?? o.root;
+  const dm = (env.RM_DELIVERY ?? "auto").trim().toLowerCase();
+  return {
+    root: o.root, specDir: path.join(o.root, "spec"), dataDir, outDir: env.RM_OUT || path.join(dataDir, "out"), hosted,
+    mask: ["1", "true", "yes", "on"].includes((env.RM_MASK_PII ?? "").trim().toLowerCase()),
+    delivery: hosted ? "mcp" : dm === "mcp" || dm === "file" ? dm : "auto",   // a hosted user never sees the server's disk
+    bigRows: envInt(env, "RM_BIG_ROWS", 1000), sampleRows: envInt(env, "RM_SAMPLE_ROWS", 10),
+    now: o.now ?? (() => new Date()),
+  };
+}
