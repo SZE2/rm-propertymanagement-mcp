@@ -1,6 +1,8 @@
 // @ts-nocheck -- test data, not product code
 // Fake Rent Manager for the engine tests (invented data): paging, x-total-results, out-of-memory answers, 204, single objects, errors.
 import http from "node:http";
+import { readFileSync } from "node:fs";
+const REPORT_COLS = (() => { try { return JSON.parse(readFileSync(new URL("./golden/fake_reports.json", import.meta.url), "utf8")); } catch { return {}; } })();
 const mk = (n, f) => Array.from({ length: n }, (_, i) => { const v = f(i + 1); return typeof v === "string" ? v : JSON.stringify(v); });
 const addr = (Street, City = "Springfield", State = "IL", PostalCode = "62701") => ({ Street, City, State, PostalCode });
 const PROPS = [
@@ -37,6 +39,10 @@ const DATA = {
   "/Tenants/5/HistoryNotes": mk(3, (i) => `{"HistoryNoteID":${i},"Note":"n${i}","CreateDate":"2026-01-0${i}T00:00:00"}`),
   "/Tenants/6/HistoryNotes": mk(2, (i) => `{"HistoryNoteID":${10 + i},"Note":"m${i}","CreateDate":"2026-02-0${i}T00:00:00"}`),
   "/Leases": mk(30, (i) => JSON.stringify({ LeaseID: i, TenantID: i, UnitID: 100 + i, PropertyID: (i % 3) + 1, StartDate: `2025-0${(i % 9) + 1}-01T00:00:00`, EndDate: null, MoveInDate: null, MoveOutDate: i % 5 ? null : "2026-01-31T00:00:00" })),
+  "/Payments": mk(25, (i) => JSON.stringify({ PaymentID: i, PropertyID: (i % 3) + 1, Amount: [500.0, 1200, 75.5][i % 3], PaymentType: ["Check", "ACH"][i % 2], TransactionDate: `2026-03-0${(i % 9) + 1}T00:00:00` })),
+  "/Tenants/7/OpenReceivables": mk(6, (i) => JSON.stringify({ ChargeID: i, Amount: [100.0, 25.5, 1200][i % 3], AmountPaid: 0, Description: ["Rent Charge", "Late Fee"][i % 2], TransactionDate: `2026-0${i}-01T00:00:00` })),
+  "/Tenants/8/Transactions": mk(5, (i) => JSON.stringify({ TransactionID: 100 + i, TransactionDate: `2026-0${i}-05T00:00:00`, TransactionType: i % 2 ? "Charge" : "Payment", Description: i % 2 ? "Rent Charge" : "Payment", Amount: i % 2 ? 900.0 : -900.0, SubsidyID: -1, UnitID: 102 })),
+  "/LeaseTerms": mk(3, (i) => JSON.stringify({ LeaseTermID: i, Name: ["12 Months", "Month to Month", "6 Months"][i - 1], IsMonthToMonth: i === 2 })),
   "/Bad": mk(30, (i) => `{"ID":${i}}`),
 };
 const OOM = '{"Message":"An error has occurred.","DeveloperMessage":"Exception of type System.OutOfMemoryException was thrown."}';
@@ -61,12 +67,16 @@ export async function startFakeRm(): Promise<{ server: http.Server; url: string 
     if (id === RID.oom) return send(500, '{"Message":"System.OutOfMemoryException"}');
     if (id === RID.empty) return send(204, "");
     const m = /Prop(?:erty|Owner)IDs,\(([\d,]+)\)/.exec(prm), only = m ? m[1].split(",").map(Number) : null;
-    const rows = mk(18, (i) => ({ PropertyID: (i % 6) + 1, Unit: `U${i}`, Rent: [1200.0, 950.5, 0, 25][i % 4], Balance: (i % 5) * 10.125, Tenant: i % 7 ? `T${i}` : null }))
+    const cols = REPORT_COLS[id], NUM = /amount|rent|balance|owed|total|charge|collect|debit|credit|days|current|over|units|vacant|occupied|count|deposit|budget|actual|ytd|month|period|0|30|60|90/i;
+    const rows = mk(18, (i) => cols ? Object.fromEntries(cols.map((c, j) => [c, c === "PropertyID" ? (i % 6) + 1 : c === "HideRow" ? i % 5 === 0 : /type|label|account.*type/i.test(c) ? ["Income", "Expense", "Asset"][i % 3]
+      : NUM.test(c) ? [1200.0, 950.5, 0, 25, -40.25][(i + j) % 5] : `${c.slice(0, 3)}${i % 4}`])) : ({ PropertyID: (i % 6) + 1, Unit: `U${i}`, Rent: [1200.0, 950.5, 0, 25][i % 4], Balance: (i % 5) * 10.125, Tenant: i % 7 ? `T${i}` : null }))
       .map((r) => JSON.parse(r)).filter((r) => !only || only.includes(r.PropertyID));
-    return send(200, JSON.stringify({ Grid1: rows, Grid2: [{ Total: rows.length, Echo: prm.slice(0, 40) }], Note: "x" }));
+    return send(200, JSON.stringify(cols ? { Grid1: rows, Grid2: rows.slice(0, 7), Note: "x" } : { Grid1: rows, Grid2: [{ Total: rows.length, Echo: prm.slice(0, 40) }], Note: "x" }));
   }
   if (p === "/Reports/Files/doc.pdf") { res.writeHead(200, { "content-type": "application/pdf" }); return res.end(Buffer.from("%PDF-1.7\n" + "y".repeat(5000) + (q.get("t") || ""))); }
   if (p === "/Empty") return send(204, "");
+  if (p === "/Tenants/7") return send(200, '{"TenantID":7,"Name":"T7","Balance":350.75}');
+  if (p === "/Tenants/8") return send(200, '{"TenantID":8,"Name":"T8","Balance":0.0}');
   if (p === "/Units/5") return send(200, '{"UnitID":5,"Name":"U-5","Rent":1200.0}');
   if (p === "/Err") return send(400, '{"ModelState":{"filters":["bad filter a","bad filter b"],"x":"one"}}');
   if (p === "/Bad" && (q.get("orderingOptions") || q.get("embeds"))) return send(404, '{"DeveloperMessage":"The given key was not present in the dictionary."}');

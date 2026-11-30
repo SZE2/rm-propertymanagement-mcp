@@ -1,0 +1,106 @@
+{
+"78": [
+"AccountsName",
+"EntitiesShortName",
+"GreaterThan90",
+"LessThan30",
+"LessThan60",
+"LessThan90",
+"PropertyID",
+"SubEntitiesName",
+"TotalLeft"
+],
+"25": [
+"Amount",
+"ChargeTypesDescription",
+"ChargeTypesName",
+"PropertyID",
+"Rent Charge"
+],
+"85": [
+"AccountsAccountID",
+"AccountsName",
+"ChargesAmount",
+"EntitiesName",
+"PropertyID",
+"SubEntitiesName",
+"isprospect"
+],
+"51": [
+"Credit",
+"Debit",
+"GLAccountName",
+"PropertyID",
+"TransactionType",
+"ne"
+],
+"76": [
+"AccountsName",
+"EntitiesName",
+"LeaseRenewalsEndDate",
+"MarketRentAmount",
+"OnNotice",
+"PropertyID",
+"Renewed",
+"Rent",
+"SubEntitiesName",
+"UnitTypesName"
+],
+"77": [
+"AccountsName",
+"EntitiesName",
+"LeaseMoveIn",
+"LeaseMoveOut",
+"LeaseRenewalsEndDate",
+"PropertyID",
+"SubEntitiesName",
+"UnitTypesName"
+],
+"43": [
+"Amount",
+"False",
+"GLAccountName",
+"GLAccountTypeName",
+"HideRow",
+"IndentationLevel",
+"Parent",
+"Percent",
+"PropertyID",
+"eq"
+],
+"69": [
+"AccountsName",
+"Credits",
+"DebitBalances",
+"EntitiesName",
+"LossToLease",
+"MiscCharges",
+"PriorBalance",
+"PropertyID",
+"RentCharges",
+"Rented100",
+"SecurityDeposit",
+"SubEntitiesName",
+"TotalCharged",
+"TotalPaid",
+"UnitTypesName",
+"VacancyLoss"
+],
+"163": [
+"Credit",
+"Debit",
+"GLAccountName",
+"GLAccountTypeName",
+"PropertyID"
+],
+"74": [
+"DaysVacant",
+"EntitiesEntityID",
+"EntitiesName",
+"MarketRentAmount",
+"PropertyID",
+"SubEntitiesName",
+"SubEntitiesSubEntityID",
+"UnitTypesName"
+]
+}
