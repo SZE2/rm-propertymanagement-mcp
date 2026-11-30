@@ -134,6 +134,12 @@ function recipeSearch(root: string, query: string): Recipe[] {
   return res.map(([, r]) => r);
 }
 
+/** spec_index.search: [score, name] best first (resources or reports). */
+export function searchSpec(specDir: string, query: string, kind: "resources" | "reports" = "resources", limit = 8): [number, string][] {
+  if (cache.dir !== specDir) { cache.dir = specDir; cache.idf.clear(); }
+  return search(index(specDir), path.join(specDir, ".."), query, kind, limit);
+}
+
 export function searchModelsText(specDir: string, args: Record<string, unknown>): string | null {
   if (Object.keys(args).some((k) => !["query", "limit"].includes(k))) return null;
   if (typeof args.query !== "string") return null;
