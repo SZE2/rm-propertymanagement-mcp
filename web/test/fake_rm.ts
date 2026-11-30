@@ -43,6 +43,16 @@ const DATA = {
   "/Tenants/7/OpenReceivables": mk(6, (i) => JSON.stringify({ ChargeID: i, Amount: [100.0, 25.5, 1200][i % 3], AmountPaid: 0, Description: ["Rent Charge", "Late Fee"][i % 2], TransactionDate: `2026-0${i}-01T00:00:00` })),
   "/Tenants/8/Transactions": mk(5, (i) => JSON.stringify({ TransactionID: 100 + i, TransactionDate: `2026-0${i}-05T00:00:00`, TransactionType: i % 2 ? "Charge" : "Payment", Description: i % 2 ? "Rent Charge" : "Payment", Amount: i % 2 ? 900.0 : -900.0, SubsidyID: -1, UnitID: 102 })),
   "/LeaseTerms": mk(3, (i) => JSON.stringify({ LeaseTermID: i, Name: ["12 Months", "Month to Month", "6 Months"][i - 1], IsMonthToMonth: i === 2 })),
+  "/HistoryCategories": mk(4, (i) => JSON.stringify({ HistoryCategoryID: i, Name: ["Lease", "Rider", "Notice", "Lease Addendum"][i - 1] })),
+  "/Tenants/9/HistoryNotes": mk(4, (i) => JSON.stringify({ HistoryID: 50 + i, HistoryDate: `2026-0${i}-10T00:00:00`, Note: `note ${i}\nline|x`, HistoryCategory: { Name: ["Lease", "Notice"][i % 2] },
+    Attachment: i === 4 ? { FileID: 0 } : { FileID: 900 + i, Name: `doc${i}`, Extension: [".txt", "pdf", ".PDF", "csv"][i - 1], Description: `d${i}`, CreateDate: `2026-0${i}-11T09:30:00` },
+    HistoryAttachments: i === 2 ? [{ File: { FileID: 902, Name: "dup" } }, { File: { FileID: 950, Name: "extra", Extension: "bin", CreateDate: "2026-05-01T00:00:00" } }] : [] })),
+  "/Tenants/10/HistoryNotes": [],
+  "/LeaseRenewals": mk(3, (i) => JSON.stringify({ LeaseRenewalID: 70 + i, ParentLeaseID: i, UnitID: 100 + i, StartDate: `2025-0${i}-01T00:00:00`, EndDate: null,
+    LeaseRenewalAttachments: i === 3 ? [] : [{ LeaseAttachmentType: "Lease", File: { FileID: 800 + i, Name: `lease${i}`, Extension: "pdf", CreateDate: `2025-0${i}-02T00:00:00` } }] })),
+  "/Properties/3/PropertyFiles": mk(2, (i) => JSON.stringify({ PropertyFileID: i, PropertyID: 3, FileID: 700 + i, Title: `t${i}`, Description: i === 1 ? "" : "desc", FileSize: [0, 2048][i - 1], CreateDate: "2026-02-0" + i + "T00:00:00",
+    PropertyFolder: { Name: "Insurance" }, File: i === 1 ? { FileID: 701, Extension: "docx" } : { FileID: 702, Name: "policy", Extension: "pdf" } })),
+  "/Tenants/9/UserDefinedValues": mk(2, (i) => JSON.stringify({ UserDefinedValueID: i, Name: ["ID Scan", "W9"][i - 1], CreateDate: "2026-01-01T00:00:00", Attachment: i === 2 ? null : { FileID: 600, Name: "scan", Extension: "png" } })),
   "/Bad": mk(30, (i) => `{"ID":${i}}`),
 };
 const OOM = '{"Message":"An error has occurred.","DeveloperMessage":"Exception of type System.OutOfMemoryException was thrown."}';
@@ -74,6 +84,14 @@ export async function startFakeRm(): Promise<{ server: http.Server; url: string 
     return send(200, JSON.stringify(cols ? { Grid1: rows, Grid2: rows.slice(0, 7), Note: "x" } : { Grid1: rows, Grid2: [{ Total: rows.length, Echo: prm.slice(0, 40) }], Note: "x" }));
   }
   if (p === "/Reports/Files/doc.pdf") { res.writeHead(200, { "content-type": "application/pdf" }); return res.end(Buffer.from("%PDF-1.7\n" + "y".repeat(5000) + (q.get("t") || ""))); }
+  const hm = /^\/History\/(\d+)\/Attachments$/.exec(p);
+  if (hm) { const id = Number(hm[1]); if (id === 59) return send(204, ""); const base = `http://${req.headers.host}/files/`;
+    return send(200, JSON.stringify([{ FileID: 900 + id - 50, Name: `doc${id - 50}`, Extension: ["txt", "pdf", "PDF", "csv", "bin"][(id - 51) % 5], DownloadURL: id === 55 ? "" : base + ["a.txt", "b.pdf", "redir", "big.csv", "c.bin"][(id - 51) % 5] + "?sig=1" }])); }
+  if (p === "/files/a.txt") return res.writeHead(200, { "content-type": "text/plain" }).end("hello caf\u00e9\n" + "x".repeat(30));
+  if (p === "/files/b.pdf") return res.writeHead(200, { "content-type": "application/pdf" }).end("%PDF-1.4 fake");
+  if (p === "/files/redir") return res.writeHead(302, { location: "/files/b.pdf" }).end();
+  if (p === "/files/big.csv") return res.writeHead(200, { "content-type": "text/csv" }).end("a,b\n" + "1,2\n".repeat(6000));
+  if (p === "/files/c.bin") return res.writeHead(200, { "content-type": "application/octet-stream" }).end(Buffer.from([0, 1, 2, 3, 255]));
   if (p === "/Empty") return send(204, "");
   if (p === "/Tenants/7") return send(200, '{"TenantID":7,"Name":"T7","Balance":350.75}');
   if (p === "/Tenants/8") return send(200, '{"TenantID":8,"Name":"T8","Balance":0.0}');

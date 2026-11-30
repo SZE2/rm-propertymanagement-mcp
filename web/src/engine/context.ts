@@ -18,6 +18,7 @@ export type Ctx = {
   rmGet?: (path: string, params: Record<string, string>, o: { timeoutMs?: number; location?: string; bytes?: boolean; rawQuery?: string }) =>
     Promise<{ status: number; headers: Headers; text: string; bytes?: Uint8Array }>;
   rmBase?: string;         // the Rent Manager base URL (a PDF link Rent Manager returns is fetched only from this host)
+  fileCheck?: (url: string) => URL;   // tests only: which signed file links may be fetched (default: https *.rentmanager.com)
   location?: string;       // this call's location (the tool's location argument), else the user's default
   fanout: { ids: Set<string>; t0: number };   // per-record call budget window (per user)
   /** This user's caches (never shared between users): live property lists and unit address directories per location. */

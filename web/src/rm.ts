@@ -133,3 +133,49 @@ export function urlencode(params: Record<string, unknown>): string {
   return Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "")
     .map(([k, v]) => `${q(k)}=${q(typeof v === "boolean" ? (v ? "True" : "False") : String(v))}`).join("&");
 }
+
+// ---- signed file links (attachments): rentmanager.com only, no API token (the link itself is the capability), GET only
+export const MAX_FILE_BYTES = 2 * 1024 ** 3, MAX_MEM_BYTES = 50 * 1024 ** 2;
+export const fileHostOk = (host: string) => { const h = (host || "").toLowerCase().replace(/\.$/, ""); return h === "rentmanager.com" || h.endsWith(".rentmanager.com"); };
+/** Only absolute https URLs on rentmanager.com / *.rentmanager.com, default port, no credentials. */
+export function checkFileUrl(raw: string): URL {
+  let u: URL;
+  try { u = new URL(String(raw).trim()); } catch { throw new RmError("not a valid file URL"); }
+  if (u.protocol !== "https:") throw new RmError("file URL must be https");
+  if (!fileHostOk(u.hostname) || u.username || u.password || !["", "443"].includes(u.port)) throw new RmError("file URL host is not a rentmanager.com host; refusing to fetch it");
+  return u;
+}
+let fileNext = 0;
+/** GET one signed file link (every redirect re-checked). dest: stream to '<dest>.part' then rename (never held in memory); else into memory.
+ *  Over the size limit the partial file is removed and RmError thrown. Returns status, headers, data (memory mode), size, sha256 hex. */
+export async function fetchFile(url: string, o: { dest?: string; maxBytes?: number; timeoutMs?: number; check?: (u: string) => URL; fetchImpl?: typeof fetch } = {}):
+  Promise<{ status: number; headers: Map<string, string>; data: Uint8Array | null; size: number; sha: string | null }> {
+  const { createHash } = await import("node:crypto"), fs = await import("node:fs");
+  const check = o.check ?? checkFileUrl, limit = o.maxBytes ?? (o.dest ? MAX_FILE_BYTES : MAX_MEM_BYTES), f = o.fetchImpl ?? fetch;
+  let u = check(url).toString(), r: Response | null = null;
+  const wait = fileNext - Date.now(); fileNext = Math.max(Date.now(), fileNext) + 1000 / 7; if (wait > 0) await sleep(wait);
+  for (let hop = 0; hop < 10; hop++) {
+    r = await f(u, { method: "GET", headers: { "user-agent": "rm-mcp" }, redirect: "manual", signal: AbortSignal.timeout(o.timeoutMs ?? 90_000) });
+    if (![301, 302, 303, 307, 308].includes(r.status)) break;
+    u = check(new URL(r.headers.get("location") ?? "", u).toString()).toString();   // another host or plain http: refused
+  }
+  const headers = new Map<string, string>(); r!.headers.forEach((v, k) => headers.set(k.toLowerCase(), v));
+  if (r!.status !== 200) { const b = new Uint8Array(await r!.arrayBuffer()).subarray(0, 2000); return { status: r!.status, headers, data: b, size: 0, sha: null }; }
+  if (Number(headers.get("content-length") ?? 0) > limit) throw new RmError(`file is larger than the ${Math.floor(limit / 1024 ** 2)} MB limit`);
+  const h = createHash("sha256"), part = o.dest ? o.dest + ".part" : null, chunks: Uint8Array[] = [];
+  const fd = part ? fs.openSync(part, "w") : null;
+  let n = 0;
+  try {
+    for await (const b of r!.body ?? []) {
+      n += b.length;
+      if (n > limit) throw new RmError(`file is larger than the ${Math.floor(limit / 1024 ** 2)} MB limit; download stopped`);
+      h.update(b);
+      if (fd !== null) fs.writeSync(fd, b); else chunks.push(b);
+    }
+    if (fd !== null) { fs.closeSync(fd); fs.renameSync(part!, o.dest!); }
+  } catch (e) {
+    if (fd !== null) { try { fs.closeSync(fd); } catch { /* closed */ } try { fs.rmSync(part!); } catch { /* gone */ } }
+    throw e;
+  }
+  return { status: r!.status, headers, data: o.dest ? null : Buffer.concat(chunks), size: n, sha: h.digest("hex") };
+}
