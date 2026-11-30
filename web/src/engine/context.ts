@@ -33,7 +33,7 @@ export function envInt(env: NodeJS.ProcessEnv, name: string, dflt: number): numb
   return /^\s*[+-]?\d+\s*$/.test(v) ? Math.max(1, parseInt(v, 10)) : dflt;
 }
 
-export function makeCtx(o: { root: string; dataDir?: string; hosted?: boolean; env?: NodeJS.ProcessEnv; now?: () => Date; rmGet?: Ctx["rmGet"]; rmBase?: string }): Ctx {
+export function makeCtx(o: { root: string; dataDir?: string; hosted?: boolean; env?: NodeJS.ProcessEnv; now?: () => Date; rmGet?: Ctx["rmGet"]; rmBase?: string; userLocation?: string }): Ctx {
   const env = o.env ?? {}, hosted = Boolean(o.hosted), dataDir = o.dataDir ?? o.root, maxRows = envInt(env, "RM_MAX_ROWS", 5000);
   const dm = (env.RM_DELIVERY ?? "auto").trim().toLowerCase();
   return {
@@ -43,7 +43,7 @@ export function makeCtx(o: { root: string; dataDir?: string; hosted?: boolean; e
     bigRows: envInt(env, "RM_BIG_ROWS", 1000), sampleRows: envInt(env, "RM_SAMPLE_ROWS", 10),
     maxRows, maxRowsHard: Math.max(maxRows, envInt(env, "RM_MAX_ROWS_HARD", 20000)),
     fanoutBudget: /^\s*[+-]?\d+\s*$/.test(env.RM_FANOUT_BUDGET ?? "") ? parseInt(env.RM_FANOUT_BUDGET!, 10) : 50,
-    now: o.now ?? (() => new Date()), rmGet: o.rmGet, rmBase: o.rmBase, fanout: { ids: new Set(), t0: 0 },
+    now: o.now ?? (() => new Date()), rmGet: o.rmGet, rmBase: o.rmBase, userLocation: o.userLocation ?? env.RM_LOCATION, fanout: { ids: new Set(), t0: 0 },
     cache: { props: new Map(), units: new Map(), aliasesRebuilt: false, paramsShown: new Map() },
   };
 }

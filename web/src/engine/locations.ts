@@ -13,7 +13,7 @@ const KEY = "\u0000locations";
 export async function loadLocations(ctx: Ctx, force = false): Promise<Loc[]> {
   const hit = ctx.cache.props.get(KEY);
   if (hit && !force) return hit[1] as Loc[];
-  const [s, , d] = await api({ ...ctx, location: undefined }, "/Current/Locations", { fields: "LocationID,Name,FriendlyName,IsMainLocation" });
+  const [s, , d] = await api({ ...ctx, location: "" }, "/Current/Locations", { fields: "LocationID,Name,FriendlyName,IsMainLocation" });
   if (s !== 200 || !Array.isArray(d)) throw new ToolError(`Could not list locations: ${apiError(s, d)}`);
   const rows = d as Dict[], str = (v: unknown) => (v === null || v === undefined || v === "" || v === false ? "" : pyStr(v as never));
   const main = rows.filter((x) => x.get("IsMainLocation")).map((x) => pyStr(x.get("LocationID") ?? null));

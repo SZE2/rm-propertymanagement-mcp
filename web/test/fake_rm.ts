@@ -93,6 +93,7 @@ export async function startFakeRm(): Promise<{ server: http.Server; url: string 
   if (p === "/files/redir") return res.writeHead(302, { location: "/files/b.pdf" }).end();
   if (p === "/files/big.csv") return res.writeHead(200, { "content-type": "text/csv" }).end("a,b\n" + "1,2\n".repeat(6000));
   if (p === "/files/c.bin") return res.writeHead(200, { "content-type": "application/octet-stream" }).end(Buffer.from([0, 1, 2, 3, 255]));
+  if (p === "/Authentication/AuthorizeUser" && req.method === "POST") return send(200, '"tok-fake-1"');
   if (p === "/Empty") return send(204, "");
   if (p === "/Tenants/7") return send(200, '{"TenantID":7,"Name":"T7","Balance":350.75}');
   if (p === "/Tenants/8") return send(200, '{"TenantID":8,"Name":"T8","Balance":0.0}');
