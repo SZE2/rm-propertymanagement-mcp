@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "engines": {
-    "node": ">=24"
+    "node": ">=26"
   },
   "scripts": {
     "start": "node src/main.ts",
@@ -12,16 +12,19 @@
     "test": "node --test test/*.test.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/ext-apps": "^2.0.4",
-    "@modelcontextprotocol/node": "^2.1.2",
-    "@modelcontextprotocol/server": "^2.4.0",
-    "esbuild": "^0.28.2",
-    "zod": "^4.6.7"
+    "@modelcontextprotocol/ext-apps": "2.0.4",
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.4.0",
+    "esbuild": "0.28.2",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "^2.4.0",
-    "@types/node": "^26.6.11",
-    "playwright": "^1.62.0",
-    "typescript": "^7.0.2"
+    "@modelcontextprotocol/client": "2.4.0",
+    "@types/node": "26.6.11",
+    "playwright": "1.65.1",
+    "typescript": "7.0.2"
+  },
+  "allowScripts": {
+    "esbuild": false
   }
 }
