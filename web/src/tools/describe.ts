@@ -1,35 +1,7 @@
 // `describe_model`, ported from the Python engine (server.py t_describe_model + find_resource, spec_index.model_info,
 // model_notes, bad_filter): same text. Inputs the engine answers with an error or difflib suggestions return null, so the
 // Python worker answers those exactly as before.
-import { readFileSync } from "node:fs";
-import path from "node:path";
-
-type Sub = { model?: string; by_id?: boolean; all?: boolean; multi?: boolean; params?: string[] };
-type Res = { model?: string; list?: boolean; status?: number; subs?: Record<string, Sub> };
-type Index = { resources: Record<string, Res>; by_model: Record<string, string[]> };
-type Model = { model: string; fields: Record<string, string>; filters: string[]; embeds: string[] };
-type Concepts = { concepts?: { id: string; pointer: string; on_models?: string[] }[]; filter_quirks?: Record<string, string>;
-  bad_filters?: Record<string, string[]>; field_aliases?: Record<string, string> };
-
-const cache: { dir?: string; idx?: Index; concepts?: Concepts | null; models: Map<string, Model | null> } = { models: new Map() };
-function load(specDir: string) {
-  if (cache.dir !== specDir) {
-    cache.dir = specDir; cache.models.clear();
-    cache.idx = JSON.parse(readFileSync(path.join(specDir, "index.json"), "utf8"));
-    try { cache.concepts = JSON.parse(readFileSync(path.join(specDir, "..", "concepts.json"), "utf8")); } catch { cache.concepts = null; }   // missing notes would change the text: leave it to the engine
-  }
-  return { idx: cache.idx!, concepts: cache.concepts ?? null };
-}
-function modelInfo(specDir: string, model: string): Model | null {
-  const m = model.endsWith("Model") ? model : `${model}Model`;
-  if (!/^[A-Za-z0-9_]{1,120}$/.test(m)) return null;
-  if (!cache.models.has(m)) {
-    let d: { fields?: Record<string, string>; filters?: string[]; embeds?: { Name: string }[] } | null = null;
-    try { d = JSON.parse(readFileSync(path.join(specDir, "models", `${m}.json`), "utf8").replace(/^﻿/, "")); } catch { d = null; }
-    cache.models.set(m, d ? { model: m.slice(0, -5), fields: d.fields ?? {}, filters: d.filters ?? [], embeds: (d.embeds ?? []).map((e) => e.Name) } : null);
-  }
-  return cache.models.get(m)!;
-}
+import { index, concepts as loadConcepts, modelInfo, modelNotes, type Index } from "../engine/spec.ts";
 
 /** The engine's find_resource happy path (need_id=False); null wherever the engine would raise. */
 function findResource(idx: Index, specDir: string, p: string) {
@@ -83,8 +55,7 @@ export function describeModelText(specDir: string, args: Record<string, unknown>
   if (Object.keys(args).some((k) => !["model", "section", "contains"].includes(k))) return null;
   if (typeof args.model !== "string" || !args.model.trim()) return null;
   const limit = 150;   // the engine's default (limit is not a public argument)
-  const { idx, concepts } = load(specDir);
-  if (!concepts) return null;
+  const idx = index(specDir), concepts = loadConcepts(specDir);
   const model = args.model;
   const r = findResource(idx, specDir, model);
   let mname: string, p: string | null;
@@ -147,9 +118,7 @@ export function describeModelText(specDir: string, args: Record<string, unknown>
   const known = new Set([...fieldNames, ...eset, ...fsetF]);
   const wrong = Object.entries(concepts.field_aliases ?? {}).filter(([k, v]) => !(k in mi.fields) && !eset.has(k) && !fsetF.has(k) && known.has(v.split(" ")[0].split(".")[0]));
   if (wrong.length) out.push("Common wrong names -> use: " + wrong.map(([k, v]) => `${k} -> ${v}`).join("; "));
-  const low = new Set([mname, ctrl, r?.sub].filter(Boolean).map((n) => String(n).toLowerCase()));
-  for (const cc of concepts.concepts ?? []) if ((cc.on_models ?? []).some((m) => low.has(m.toLowerCase()))) out.push(`Pointer (${cc.id}): ${cc.pointer}`);
-  for (const [k, v] of Object.entries(concepts.filter_quirks ?? {})) if (low.has(k.toLowerCase())) out.push(`Filter note (${k}): ${v}`);
+  out.push(...modelNotes(specDir, [mname, ctrl, r?.sub]));
   if (r?.idHint) out.push("Query note: " + r.idHint);
   out.push("Batch with in(): filters 'UnitID,in,(1,2,3)' (comma list in parentheses; ';' separates clauses) instead of one call per unit/tenant.");
   out.push(`Next: query(resource='${p ? p.replace(/^\/+|\/+$/g, "") : mname}', fields='...', filters='Field,op,value')`);
