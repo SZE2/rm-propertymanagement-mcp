@@ -8,6 +8,8 @@
   },
   "scripts": {
     "start": "node src/main.ts",
+    "setup": "node src/setup.ts --root ..",
+    "doctor": "node src/doctor.ts --root ..",
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.ts"
   },

@@ -2,8 +2,18 @@
 // Never prints a password or token; .env values win over RM_* variables in the OS environment, as before.
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { buildAllowlist, LoginRejected, RmClient, RmError, SessionExpired } from "./rm.ts";
 import { makeCtx, type Ctx } from "./engine/context.ts";
+
+/** How a person runs the local commands (from the project folder); every message uses these. */
+export const CMD = { setup: "node web/src/setup.ts", doctor: "node web/src/doctor.ts" };
+
+/** The project folder: --root <folder>, else the folder above web/. */
+export function rootFromArgs(argv = process.argv): string {
+  const i = argv.indexOf("--root");
+  return path.resolve(i > 0 ? argv[i + 1] : path.join(path.dirname(fileURLToPath(import.meta.url)), "..", ".."));
+}
 
 /** A .env value: "double quoted" with \\ and \" escapes, 'single quoted' literal, else trimmed. */
 export function parseEnvValue(raw: string): string {
@@ -52,14 +62,19 @@ export class LocalSession {
   touch() { const t = this.read(); if (t && this.now() - t.ts >= TOUCH_EVERY_S) { try { this.write({ ...t, ts: this.now() }); } catch { /* best effort */ } } }
 }
 
-/** The local user context: .env login, GET allowlist from the API structure, the default location from RM_LOCATION. */
-export function localCtx(root: string, env = loadEnv(root)): Ctx {
+/** The Rent Manager client and session for this folder's .env (setup and doctor use them directly). */
+export function localClient(root: string, env = loadEnv(root)) {
   const company = env.RM_COMPANY ?? "";
   const baseUrl = env.RM_BASE_URL || `https://${company}.api.rentmanager.com`;
   let allow: RegExp;
   try { allow = buildAllowlist(path.join(root, "spec", "methods")); } catch { allow = /^\/[^?#]*$/; }   // without the API structure every GET path (still GET only)
   const rm = new RmClient({ baseUrl, allow, ratePerSec: Number(env.RM_RATE || 7), timeoutMs: Number(env.RM_TIMEOUT || 90) * 1000 });
-  const session = new LocalSession(rm, env, path.join(root, ".token_cache.json"));
+  return { rm, company, baseUrl, session: new LocalSession(rm, env, path.join(root, ".token_cache.json")) };
+}
+
+/** The local user context: .env login, GET allowlist from the API structure, the default location from RM_LOCATION. */
+export function localCtx(root: string, env = loadEnv(root)): Ctx {
+  const { rm, company, baseUrl, session } = localClient(root, env);
   return makeCtx({ root, dataDir: root, hosted: false, env, rmBase: baseUrl, now: () => new Date(),
     rmGet: async (p, params, o) => {
       if (!/^[A-Za-z0-9-]{1,63}$/.test(company) && !env.RM_BASE_URL) throw new RmError("RM_COMPANY missing in .env (run setup)");

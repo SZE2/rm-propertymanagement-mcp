@@ -48,7 +48,7 @@ export type RmFor = (company: string) => RmClient;
 
 export interface RmOptions { baseUrl: string; allow: RegExp; timeoutMs?: number; ratePerSec?: number; fetchImpl?: typeof fetch }
 export interface RmResponse { status: number; headers: Headers; body: unknown }
-export type GetOpts = { params?: Record<string, unknown>; location?: string; timeoutMs?: number; text?: boolean; bytes?: boolean; rawQuery?: string };
+export type GetOpts = { params?: Record<string, unknown>; location?: string; timeoutMs?: number; text?: boolean; bytes?: boolean; rawQuery?: string; checkedPrivileges?: boolean };
 
 export class RmClient {
   private o: Required<Omit<RmOptions, "fetchImpl">> & { fetchImpl: typeof fetch };
@@ -71,6 +71,7 @@ export class RmClient {
       if (!/^\d{1,9}$/.test(opts.location)) throw new RmError("bad location id");
       headers["x-rm12api-locationid"] = opts.location;
     }
+    if (opts.checkedPrivileges) headers["x-rm12api-checkedprivileges"] = "true";   // doctor: Rent Manager names the privileges it checked
     const q = opts.rawQuery ?? urlencode(opts.params ?? {}), url = this.o.baseUrl + p + (q ? `?${q}` : "");   // rawQuery: a link Rent Manager gave us, sent as is
     for (let attempt = 0, r429 = 0; ; attempt++) {
       let r: Response;
