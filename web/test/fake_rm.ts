@@ -53,6 +53,7 @@ const DATA = {
   "/Properties/3/PropertyFiles": mk(2, (i) => JSON.stringify({ PropertyFileID: i, PropertyID: 3, FileID: 700 + i, Title: `t${i}`, Description: i === 1 ? "" : "desc", FileSize: [0, 2048][i - 1], CreateDate: "2026-02-0" + i + "T00:00:00",
     PropertyFolder: { Name: "Insurance" }, File: i === 1 ? { FileID: 701, Extension: "docx" } : { FileID: 702, Name: "policy", Extension: "pdf" } })),
   "/Tenants/9/UserDefinedValues": mk(2, (i) => JSON.stringify({ UserDefinedValueID: i, Name: ["ID Scan", "W9"][i - 1], CreateDate: "2026-01-01T00:00:00", Attachment: i === 2 ? null : { FileID: 600, Name: "scan", Extension: "png" } })),
+  "/Current/Locations": ['{"LocationID":1,"Name":"Main Office","FriendlyName":"Main","IsMainLocation":true}', '{"LocationID":2,"Name":"North Branch","FriendlyName":"","IsMainLocation":false}'],
   "/Bad": mk(30, (i) => `{"ID":${i}}`),
 };
 const OOM = '{"Message":"An error has occurred.","DeveloperMessage":"Exception of type System.OutOfMemoryException was thrown."}';

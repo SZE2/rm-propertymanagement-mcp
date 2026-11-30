@@ -5,7 +5,7 @@ import { index, concepts as loadConcepts, modelInfo, modelNotes } from "../engin
 import { findResource } from "../engine/resource.ts";
 import { ToolError } from "../engine/errors.ts";
 
-/** The engine's find_resource with need_id=False; null wherever it raises (the engine answers those). */
+/** find_resource with need_id=False; null where it raises. */
 function findRes(specDir: string, p: string) {
   try { const r = findResource(specDir, p, false); return { ...r, idHint: r.id_hint }; }
   catch (e) { if (e instanceof ToolError) return null; throw e; }
@@ -13,19 +13,24 @@ function findRes(specDir: string, p: string) {
 const byDotsThenName = (a: string, b: string) => (a.split(".").length - b.split(".").length) || (a < b ? -1 : a > b ? 1 : 0);
 const ellipsis = (n: number, cap: number) => (n > cap ? " ..." : "");
 
+/** The bridge-era wrapper: null (left to the engine) for extra arguments and every error. */
 export function describeModelText(specDir: string, args: Record<string, unknown>): string | null {
-  // only the public arguments; anything else (unknown names, a location to check) is the engine's to answer or refuse
   if (Object.keys(args).some((k) => !["model", "section", "contains"].includes(k))) return null;
   if (typeof args.model !== "string" || !args.model.trim()) return null;
-  const limit = 150;   // the engine's default (limit is not a public argument)
+  try { return describeModel(specDir, args.model, args.section, args.contains); } catch (e) { if (e instanceof ToolError) return null; throw e; }
+}
+
+/** The describe_model tool (errors as the engine reports them). */
+export function describeModel(specDir: string, model: string, section: unknown = "summary", contains: unknown = "", limit = 150): string {
   const idx = index(specDir), concepts = loadConcepts(specDir);
-  const model = args.model;
-  const r = findRes(specDir, model);
+  let r: ReturnType<typeof findRes> = null, err: unknown = null;
+  try { const x = findResource(specDir, model, false); r = { ...x, idHint: x.id_hint }; } catch (e) { if (!(e instanceof ToolError)) throw e; err = e; }
   let mname: string, p: string | null;
-  if (r) { if (!r.model) return null; mname = r.model; p = r.path; }
-  else { mname = model.endsWith("Model") ? model.slice(0, -5) : model; p = null; if (!modelInfo(specDir, mname)) return null; }
+  if (r) { mname = r.model ?? "None"; p = r.path; }
+  else { mname = model.endsWith("Model") ? model.slice(0, -5) : model; p = null; if (!modelInfo(specDir, mname)) throw err; }
   const mi = modelInfo(specDir, mname);
-  if (!mi) return null;
+  if (!mi) throw new ToolError(`No spec for model '${mname}'.`);
+  const args = { section, contains };
   const c = String(args.contains ?? "").toLowerCase();
   const cs = c.split(/[|,]/).map((x) => x.trim()).filter(Boolean);
   const terms = cs.length ? cs : [""];

@@ -124,15 +124,21 @@ export function searchSpec(specDir: string, query: string, kind: "resources" | "
   return search(index(specDir), path.join(specDir, ".."), query, kind, limit);
 }
 
+/** The bridge-era wrapper: null (left to the engine) for odd arguments and every error. */
 export function searchModelsText(specDir: string, args: Record<string, unknown>): string | null {
   if (Object.keys(args).some((k) => !["query", "limit"].includes(k))) return null;
   if (typeof args.query !== "string") return null;
   const limit = args.limit === undefined ? 8 : args.limit;
-  if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0) return null;   // Python slices differ for negatives: engine
-  const root = path.join(specDir, "..");
-  try {
+  if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0) return null;
+  try { return searchModels(specDir, args.query, limit); } catch { return null; }
+}
+
+/** The search_models tool. */
+export function searchModels(specDir: string, query: unknown, limit: unknown = 8): string {
+  const root = path.join(specDir, ".."), lim = Math.trunc(Number(limit));
+  {
     if (cache.dir !== specDir) { cache.dir = specDir; cache.idf.clear(); }
-    const idx = index(specDir), q = args.query;
+    const idx = index(specDir), q = String(query), limit = lim;
     const found = search(idx, root, q, "resources", limit);
     const lines = [...conceptLines(specDir, q), ...suggestionLines(specDir, q)];
     const recs = recipeSearch(root, q).slice(0, 3).map(([, r]) => r);
@@ -152,5 +158,5 @@ export function searchModelsText(specDir: string, args: Record<string, unknown>)
     }
     if (!found.length) lines.push("(no matches; try other words)");
     return lines.join("\n");
-  } catch { return null; }
+  }
 }
