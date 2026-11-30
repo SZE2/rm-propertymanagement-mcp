@@ -3,6 +3,7 @@
 // Anything odd (no index, a non-integer limit) returns null so the Python worker answers exactly as before.
 import { readdirSync } from "node:fs";
 import { index, readJson, modelInfo, conceptLines, suggestionLines, type Index } from "../engine/spec.ts";
+import { recipeSearch } from "../engine/recipes.ts";
 import path from "node:path";
 
 const SYNONYMS: Record<string, string> = {
@@ -48,7 +49,7 @@ export function tokens(text: string): string[] {
   return t.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map(stem);
 }
 /** {token: weight} in Python insertion order (a Map: plain objects would move number-like keys first and change float sums). */
-function queryTerms(q: string): Map<string, number> {
+export function queryTerms(q: string): Map<string, number> {
   const raw = (q || "").toLowerCase().split(/[^a-z0-9&]+/).filter(Boolean);
   const out = new Map<string, number>();
   const put = (k: string, w: number) => out.set(k, Math.max(out.get(k) ?? 0, w));
@@ -68,7 +69,6 @@ export function round1(x: number): number {
   return Number(x.toFixed(1));
 }
 
-type Recipe = { name: string; description?: string; keywords?: string[] };
 
 const cache: { dir?: string; idf: Map<string, Map<string, number>> } = { idf: new Map() };   // derived from the static API structure, same for every user
 
@@ -117,22 +117,6 @@ function search(idx: Index, root: string, query: string, kind: "resources" | "re
   return out.slice(0, limit);
 }
 
-function recipeSearch(root: string, query: string): Recipe[] {
-  const qt = queryTerms(query);
-  const dir = path.join(root, "recipes");
-  const files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const res: [number, Recipe][] = [];
-  for (const f of files) {
-    const r: Recipe = readJson(path.join(dir, f));   // a broken recipe throws: the caller hands the call to the engine
-    const terms = new Set([...tokens(r.name), ...tokens(r.description ?? "")]);
-    const kw = new Set([...(r.keywords ?? []).flatMap((k) => tokens(k)), ...(r.keywords ?? []).map((k) => k.toLowerCase().replaceAll(" ", ""))]);
-    let sc = 0;
-    for (const [t, w] of qt) sc += w * (kw.has(t) ? 3 : terms.has(t) ? 1.5 : 0);
-    if (sc > 0) res.push([round1(sc), r]);
-  }
-  res.sort((a, b) => b[0] - a[0]);
-  return res.map(([, r]) => r);
-}
 
 /** spec_index.search: [score, name] best first (resources or reports). */
 export function searchSpec(specDir: string, query: string, kind: "resources" | "reports" = "resources", limit = 8): [number, string][] {
@@ -151,7 +135,7 @@ export function searchModelsText(specDir: string, args: Record<string, unknown>)
     const idx = index(specDir), q = args.query;
     const found = search(idx, root, q, "resources", limit);
     const lines = [...conceptLines(specDir, q), ...suggestionLines(specDir, q)];
-    const recs = recipeSearch(root, q).slice(0, 3);
+    const recs = recipeSearch(root, q).slice(0, 3).map(([, r]) => r);
     if (recs.length) lines.push("Recipes (fastest, try first): " + recs.map((r) => r.name).join(", "));
     const reps = search(idx, root, q, "reports", 4);
     if (reps.length) {

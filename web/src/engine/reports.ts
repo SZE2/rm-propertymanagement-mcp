@@ -163,7 +163,7 @@ function paramSummary(rep: Report, maxn = 6): string {
   const ps = visible(rep).map((p, i) => [p, i] as const).sort((a, b) => (a[0].ids_of === "Property" ? 0 : 1) - (b[0].ids_of === "Property" ? 0 : 1) || a[1] - b[1]).map(([p]) => p);
   return ps.slice(0, maxn).map((p) => `${p.key}=${isDateTyped(p) && set(p.default) ? "today" : set(p.default) ? p.default : ""}`).join(", ") + (ps.length > maxn ? `, +${ps.length - maxn} more` : "");
 }
-function readyCall(ctx: Ctx, rep: Report): string {
+export function readyCall(ctx: Ctx, rep: Report): string {
   const vis = (rep.params ?? []).filter((p) => p.key && !p.hidden && !p.ids_of), ex = vis.find(isBasis) ?? vis[0] ?? null;
   const dv = ex ? (isDateTyped(ex) && set(ex.default) ? today(ctx) : ex.default) : null;
   return `run_report(id='${rep.id}', parameters='${ex ? `${ex.key},${set(dv) ? dv : ""}` : ""}'${propParam(rep) ? ", property='...'" : ""})`;

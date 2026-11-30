@@ -1,0 +1,8 @@
+[[["Smith, John"], ["Smith, John"]],
+[["a; b ;; c"], ["a", "b", "c"]],
+[["[\"x\", \"y\"]"], ["x", "y"]],
+[["[bad"], ["[bad"]],
+[[["p", " q ", ""]], ["p", "q"]],
+[[""], ["ERR", "ToolError", "tenant is empty: give a tenant name or TenantID (several: a list)."]],
+[[12], ["12"]],
+[[[]], ["ERR", "ToolError", "tenant is empty: give a tenant name or TenantID (several: a list)."]]]
