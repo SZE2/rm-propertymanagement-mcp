@@ -4,10 +4,9 @@ import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildAllowlist, LoginRejected, RmClient, RmError, SessionExpired } from "./rm.ts";
-import { makeCtx, type Ctx } from "./engine/context.ts";
+import { CMD, makeCtx, type Ctx } from "./engine/context.ts";
+export { CMD };
 
-/** How a person runs the local commands (from the project folder); every message uses these. */
-export const CMD = { setup: "node web/src/setup.ts", doctor: "node web/src/doctor.ts" };
 
 /** The project folder: --root <folder>, else the folder above web/. */
 export function rootFromArgs(argv = process.argv): string {
@@ -62,27 +61,29 @@ export class LocalSession {
   touch() { const t = this.read(); if (t && this.now() - t.ts >= TOUCH_EVERY_S) { try { this.write({ ...t, ts: this.now() }); } catch { /* best effort */ } } }
 }
 
-/** The Rent Manager client and session for this folder's .env (setup and doctor use them directly). */
-export function localClient(root: string, env = loadEnv(root)) {
+/** The Rent Manager client and session for this folder's .env (setup and doctor use them directly). `allow` replaces the GET
+ *  allowlist built from spec/methods (the structure download needs /APIInformation before spec/methods exists). */
+export function localClient(root: string, env = loadEnv(root), allow?: RegExp) {
   const company = env.RM_COMPANY ?? "";
   const baseUrl = env.RM_BASE_URL || `https://${company}.api.rentmanager.com`;
-  let allow: RegExp;
-  try { allow = buildAllowlist(path.join(root, "spec", "methods")); } catch { allow = /^\/[^?#]*$/; }   // without the API structure every GET path (still GET only)
+  if (!allow) { try { allow = buildAllowlist(path.join(root, "spec", "methods")); } catch { allow = /^\/[^?#]*$/; } }   // without the API structure every GET path (still GET only)
   const rm = new RmClient({ baseUrl, allow, ratePerSec: Number(env.RM_RATE || 7), timeoutMs: Number(env.RM_TIMEOUT || 90) * 1000 });
-  return { rm, company, baseUrl, session: new LocalSession(rm, env, path.join(root, ".token_cache.json")) };
+  const session = new LocalSession(rm, env, path.join(root, ".token_cache.json"));
+  /** GET with the cached token; one re-login and one retry when the session expired. The default location is RM_LOCATION. */
+  const get: NonNullable<Ctx["rmGet"]> = async (p, params, o) => {
+    if (!/^[A-Za-z0-9-]{1,63}$/.test(company) && !env.RM_BASE_URL) throw new RmError(`RM_COMPANY missing in .env (run ${CMD.setup})`);
+    const opts = { params, timeoutMs: o.timeoutMs, location: o.location === undefined ? env.RM_LOCATION || undefined : o.location || undefined, text: !o.bytes, bytes: o.bytes, rawQuery: o.rawQuery };
+    let r;
+    try { r = await rm.get(p, await session.token(), opts); }
+    catch (e) { if (!(e instanceof SessionExpired)) throw e; r = await rm.get(p, await session.token(true), opts); }
+    if (r.status < 400) session.touch();
+    return o.bytes ? { status: r.status, headers: r.headers, text: "", bytes: r.body as Uint8Array } : { status: r.status, headers: r.headers, text: r.body as string };
+  };
+  return { rm, company, baseUrl, session, get };
 }
 
 /** The local user context: .env login, GET allowlist from the API structure, the default location from RM_LOCATION. */
 export function localCtx(root: string, env = loadEnv(root)): Ctx {
-  const { rm, company, baseUrl, session } = localClient(root, env);
-  return makeCtx({ root, dataDir: root, hosted: false, env, rmBase: baseUrl, now: () => new Date(),
-    rmGet: async (p, params, o) => {
-      if (!/^[A-Za-z0-9-]{1,63}$/.test(company) && !env.RM_BASE_URL) throw new RmError("RM_COMPANY missing in .env (run setup)");
-      const opts = { params, timeoutMs: o.timeoutMs, location: o.location === undefined ? env.RM_LOCATION || undefined : o.location || undefined, text: !o.bytes, bytes: o.bytes, rawQuery: o.rawQuery };
-      let r;
-      try { r = await rm.get(p, await session.token(), opts); }
-      catch (e) { if (!(e instanceof SessionExpired)) throw e; r = await rm.get(p, await session.token(true), opts); }   // one re-login, one retry
-      if (r.status < 400) session.touch();
-      return o.bytes ? { status: r.status, headers: r.headers, text: "", bytes: r.body as Uint8Array } : { status: r.status, headers: r.headers, text: r.body as string };
-    } });
+  const { baseUrl, get } = localClient(root, env);
+  return makeCtx({ root, dataDir: root, hosted: false, env, rmBase: baseUrl, now: () => new Date(), rmGet: get });
 }

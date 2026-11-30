@@ -33,6 +33,9 @@ export function envInt(env: NodeJS.ProcessEnv, name: string, dflt: number): numb
   return /^\s*[+-]?\d+\s*$/.test(v) ? Math.max(1, parseInt(v, 10)) : dflt;
 }
 
+/** How a person runs the local commands (from the project folder); every message uses these. */
+export const CMD = { setup: "node web/src/setup.ts", doctor: "node web/src/doctor.ts" };
+
 export function makeCtx(o: { root: string; dataDir?: string; hosted?: boolean; env?: NodeJS.ProcessEnv; now?: () => Date; rmGet?: Ctx["rmGet"]; rmBase?: string; userLocation?: string }): Ctx {
   const env = o.env ?? {}, hosted = Boolean(o.hosted), dataDir = o.dataDir ?? o.root, maxRows = envInt(env, "RM_MAX_ROWS", 5000);
   const dm = (env.RM_DELIVERY ?? "auto").trim().toLowerCase();

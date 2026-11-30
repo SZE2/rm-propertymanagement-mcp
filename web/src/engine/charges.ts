@@ -2,7 +2,12 @@
 // Ledger rows carry only the DESCRIPTION, recurring-charge rows carry code + description, so both are matched.
 // Ported from server.py classify_charge_type / load_charge_families / charge_family. No module state: the caller loads the
 // user's file once per tool call and passes it in.
-import { readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { CMD, type Ctx } from "./context.ts";
+import { ToolError } from "./errors.ts";
+import { api, apiError } from "./fetch.ts";
+import type { Dict } from "./py.ts";
 
 export type Family = "rent" | "subsidy" | null;
 export type Families = { rent: Set<string>; subsidy: Set<string>; rent_d: Set<string>; subsidy_d: Set<string>; has_d: boolean };
@@ -49,4 +54,27 @@ export function chargeFamily(fam: Families | null, code: unknown, desc: unknown 
   if (d && descMatch(d, fam.rent_d)) return "rent";
   if (!fam.has_d && d && (!c || c === d)) return classifyChargeType(null, desc);   // description-only call against an old codes-only file
   return null;
+}
+
+/** Classify this install's ChargeTypes by the name patterns into local/charge_types.json (kept unless force). -1 = kept. */
+export async function writeChargeTypes(ctx: Ctx, force = false): Promise<number> {
+  const file = path.join(ctx.dataDir, "local", "charge_types.json");
+  if (existsSync(file) && !force) return -1;
+  const [s, , d] = await api(ctx, "/ChargeTypes", { pageSize: 1000n, fields: "ChargeTypeID,Name,Description,IsActive" });
+  if (s !== 200 || !Array.isArray(d)) throw new ToolError("Could not list ChargeTypes: " + apiError(s, d));
+  const fam = { rent: [] as string[], subsidy: [] as string[] }, desc = { rent: [] as string[], subsidy: [] as string[] };
+  for (const ct of d as Dict[]) {
+    const k = classifyChargeType(ct.get("Name"), ct.get("Description"));
+    if (!k) continue;
+    fam[k].push((ct.get("Name") ?? null) as string);
+    const dd = str(ct.get("Description")).trim();
+    if (dd && !desc[k].includes(dd)) desc[k].push(dd);
+  }
+  mkdirSync(path.dirname(file), { recursive: true });
+  const t = ctx.now(), day = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+  writeFileSync(file, JSON.stringify({ note: "Charge types counted as rent. 'rent' = tenant-paid rent types, 'subsidy' = rental assistance / HAP etc. Both are rent: total rent = rent + subsidy. " +
+    `Match is on the CODE (Name; recurring charges) or the DESCRIPTION (*_descriptions; ledger rows only carry the description). Edit freely; regenerate: ${CMD.setup} --charge-types --force`,
+    generated: day, rent: fam.rent, subsidy: fam.subsidy, rent_descriptions: desc.rent, subsidy_descriptions: desc.subsidy }, null, 1), { mode: 0o600 });
+  try { chmodSync(file, 0o600); } catch { /* not POSIX */ }
+  return fam.rent.length + fam.subsidy.length;
 }
