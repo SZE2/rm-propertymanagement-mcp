@@ -11,7 +11,13 @@ export type Ctx = {
   mask: boolean;           // RM_MASK_PII
   delivery: "auto" | "mcp" | "file";
   bigRows: number; sampleRows: number;
+  maxRows: number; maxRowsHard: number;   // RM_MAX_ROWS / RM_MAX_ROWS_HARD
+  fanoutBudget: number;
   now: () => Date;
+  /** One GET to Rent Manager as this user (read-only, allowlisted, throttled), body as text. Missing = no Rent Manager access. */
+  rmGet?: (path: string, params: Record<string, string>, o: { timeoutMs?: number; location?: string }) => Promise<{ status: number; headers: Headers; text: string }>;
+  location?: string;       // this call's location (the tool's location argument), else the user's default
+  fanout: { ids: Set<string>; t0: number };   // per-record call budget window (per user)
 };
 
 /** int(env) >= 1, else the default (server.py _env_int). */
@@ -21,14 +27,16 @@ export function envInt(env: NodeJS.ProcessEnv, name: string, dflt: number): numb
   return /^\s*[+-]?\d+\s*$/.test(v) ? Math.max(1, parseInt(v, 10)) : dflt;
 }
 
-export function makeCtx(o: { root: string; dataDir?: string; hosted?: boolean; env?: NodeJS.ProcessEnv; now?: () => Date }): Ctx {
-  const env = o.env ?? {}, hosted = Boolean(o.hosted), dataDir = o.dataDir ?? o.root;
+export function makeCtx(o: { root: string; dataDir?: string; hosted?: boolean; env?: NodeJS.ProcessEnv; now?: () => Date; rmGet?: Ctx["rmGet"] }): Ctx {
+  const env = o.env ?? {}, hosted = Boolean(o.hosted), dataDir = o.dataDir ?? o.root, maxRows = envInt(env, "RM_MAX_ROWS", 5000);
   const dm = (env.RM_DELIVERY ?? "auto").trim().toLowerCase();
   return {
     root: o.root, specDir: path.join(o.root, "spec"), dataDir, outDir: env.RM_OUT || path.join(dataDir, "out"), hosted,
     mask: ["1", "true", "yes", "on"].includes((env.RM_MASK_PII ?? "").trim().toLowerCase()),
     delivery: hosted ? "mcp" : dm === "mcp" || dm === "file" ? dm : "auto",   // a hosted user never sees the server's disk
     bigRows: envInt(env, "RM_BIG_ROWS", 1000), sampleRows: envInt(env, "RM_SAMPLE_ROWS", 10),
-    now: o.now ?? (() => new Date()),
+    maxRows, maxRowsHard: Math.max(maxRows, envInt(env, "RM_MAX_ROWS_HARD", 20000)),
+    fanoutBudget: /^\s*[+-]?\d+\s*$/.test(env.RM_FANOUT_BUDGET ?? "") ? parseInt(env.RM_FANOUT_BUDGET!, 10) : 50,
+    now: o.now ?? (() => new Date()), rmGet: o.rmGet, fanout: { ids: new Set(), t0: 0 },
   };
 }
