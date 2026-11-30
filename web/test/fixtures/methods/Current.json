@@ -1,0 +1,20 @@
+[
+ {
+  "Name": "Locations",
+  "HasGet": true,
+  "HasSingleGet": false,
+  "HasMultiGet": false,
+  "HasGetAll": true,
+  "IDIsParameter": false,
+  "IsWorkflowEndpoint": false
+ },
+ {
+  "Name": "User",
+  "HasGet": true,
+  "HasSingleGet": true,
+  "HasMultiGet": false,
+  "HasGetAll": false,
+  "IDIsParameter": false,
+  "IsWorkflowEndpoint": false
+ }
+]

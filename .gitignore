@@ -17,3 +17,6 @@ dev-notes/
 public-tree/
 # Hermes plans and agent state (never public)
 .hermes/
+# web server build/deps
+web/node_modules/
+web/src/cards/dist/

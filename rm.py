@@ -9,10 +9,22 @@ Usage:
   python3 rm.py meta <ReportID>          # report parameter metadata
 Credentials: .env in this folder (RM_COMPANY, RM_USERNAME, RM_PASSWORD, optional RM_LOCATION).
 """
-import json, socket, os, sys, time, threading, urllib.request, urllib.error, urllib.parse, argparse
+import http.client, json, re, socket, os, sys, time, threading, urllib.request, urllib.error, urllib.parse, argparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TOKEN_FILE = os.path.join(HERE, ".token_cache.json")
+# Hosted mode (RM_HOSTED=1, set only by the web server for a per-user worker, see docs/WEB.md): never reads .env or
+# .token_cache.json and never logs in; the session token comes from RM_DATA_DIR/token.json, written by the web server.
+HOSTED = os.environ.get("RM_HOSTED") == "1"
+DATA_DIR = os.environ.get("RM_DATA_DIR") if HOSTED else None
+if HOSTED and not DATA_DIR:
+    raise SystemExit("RM_HOSTED=1 needs RM_DATA_DIR")
+TOKEN_FILE = os.path.join(DATA_DIR, "token.json") if HOSTED else os.path.join(HERE, ".token_cache.json")
+SESSION_EXPIRED = "RM_SESSION_EXPIRED"   # fixed marker the web server looks for: it logs in again and retries the call once
+# GET allowlist (documented Rent Manager reads), written by the web server from the API structure; required in hosted mode.
+_ALLOW_FILE = os.environ.get("RM_GET_ALLOW")
+if HOSTED and not _ALLOW_FILE:
+    raise SystemExit("RM_HOSTED=1 needs RM_GET_ALLOW")
+ALLOW = re.compile(open(_ALLOW_FILE, encoding="utf-8").read().strip()) if _ALLOW_FILE else None
 
 def parse_env_value(raw):
     """Value part of a .env line. "double quoted" values use backslash escapes for backslash and quote (what setup.py writes); 'single quoted'
@@ -41,7 +53,7 @@ def load_env():
     """OS environment first, then .env on top: values in .env WIN over stale RM_* variables in the OS environment."""
     env = dict(os.environ)
     p = os.path.join(HERE, ".env")
-    if os.path.exists(p):
+    if os.path.exists(p) and not HOSTED:
         for line in open(p, encoding="utf-8"):
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
@@ -50,7 +62,10 @@ def load_env():
     return env
 
 ENV = load_env()
-BASE = "https://%s.api.rentmanager.com" % ENV.get("RM_COMPANY", "")
+if HOSTED and not re.fullmatch(r"[A-Za-z0-9-]{1,63}", ENV.get("RM_COMPANY", "")):
+    raise SystemExit("RM_HOSTED=1 needs a valid RM_COMPANY")   # it becomes part of a hostname
+# RM_BASE_URL: tests point a worker at a fake Rent Manager server; production never sets it
+BASE = ENV.get("RM_BASE_URL") or "https://%s.api.rentmanager.com" % ENV.get("RM_COMPANY", "")
 
 class RMError(Exception):
     """Raised for auth/config problems (never contains credentials)."""
@@ -100,18 +115,56 @@ TIMING = ENV.get("RM_TIMING", "") not in ("", "0")
 
 DEFAULT_TIMEOUT = float(ENV.get("RM_TIMEOUT", "90"))
 
+_CONN = threading.local()   # this thread's keep-alive connection (the engine fans out over thread pools: one each)
+_PROXY = any(os.environ.get(k) for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"))
+
+def _send(method, url, data, headers, timeout):
+    """One request on this thread's keep-alive connection. A connection the server closed while idle is reopened once
+    (the request never reached it, so repeating it is safe). Only _req calls this, after its read-only checks."""
+    u = urllib.parse.urlsplit(url)
+    target = u.path + ("?" + u.query if u.query else "")
+    for attempt in (0, 1):
+        conn = getattr(_CONN, "c", None)
+        if conn is None or _CONN.k != (u.scheme, u.netloc):
+            if conn is not None: conn.close()
+            conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.netloc, timeout=timeout)
+            _CONN.c, _CONN.k = conn, (u.scheme, u.netloc)
+        conn.timeout = timeout
+        if conn.sock is not None: conn.sock.settimeout(timeout)
+        try:
+            conn.request(method, target, body=data, headers=headers)
+            return conn.getresponse()
+        except (http.client.RemoteDisconnected, http.client.CannotSendRequest, http.client.BadStatusLine, BrokenPipeError, ConnectionResetError) as e:
+            conn.close(); _CONN.c = None
+            if attempt: raise ConnectionError("Rent Manager closed the connection: %s" % e)
+        except Exception:
+            conn.close(); _CONN.c = None   # a timeout or TLS error leaves the connection unusable
+            raise
+
 def _req(method, path, headers=None, body=None, timeout=None, binary=False):
     # read-only guard: GET, plus the single login POST (the API requires POST to obtain a token)
     if not (method == "GET" or (method == "POST" and path == "/Authentication/AuthorizeUser")):
         raise RMError("read-only: method %s %s is not allowed" % (method, str(path).split("?")[0]))
+    if method == "GET" and ALLOW is not None and not ALLOW.fullmatch(str(path).split("?")[0]):
+        raise RMError("read-only: GET %s is not a documented Rent Manager read" % str(path).split("?")[0])
+    if any("override" in str(k).lower() for k in (headers or {})):   # X-HTTP-Method-Override and friends
+        raise RMError("read-only: method override headers are not allowed")
     timeout = timeout or DEFAULT_TIMEOUT
     if not ENV.get("RM_COMPANY"):
         raise RMError("RM_COMPANY missing in .env (run setup.py)")
     h = {"Content-Type": "application/json"}
     h.update(headers or {})
     data = json.dumps(body).encode() if body is not None else None
-    r = urllib.request.Request(BASE + path, data=data, headers=h, method=method)
     t0 = time.time()
+    if not _PROXY:   # keep-alive: one connection per thread and host, no TCP+TLS setup per request
+        resp = _send(method, BASE + path, data, h, timeout)
+        if resp.status not in (301, 302, 303, 307, 308):   # redirects: the urllib path below follows them
+            t1 = time.time()
+            raw = resp.read()
+            _TL.t = (t1 - t0, time.time() - t1, len(raw))
+            return resp.status, dict(resp.headers), (raw if binary else raw.decode("utf-8", "replace"))
+        resp.read()
+    r = urllib.request.Request(BASE + path, data=data, headers=h, method=method)
     try:
         with urllib.request.urlopen(r, timeout=timeout) as resp:
             t1 = time.time()   # response headers received
@@ -126,6 +179,12 @@ def _req(method, path, headers=None, body=None, timeout=None, binary=False):
 
 def get_token(force=False):
     with _toklock:
+        if HOSTED:   # the web server owns login and token freshness; a 401 (force) or no token = session expired
+            try:
+                if not force: return json.load(open(TOKEN_FILE))["token"]
+            except (OSError, ValueError, KeyError):
+                pass
+            raise RMError("%s: the Rent Manager session ended; sign in again" % SESSION_EXPIRED)
         if not force and os.path.exists(TOKEN_FILE):
             try:
                 t = json.load(open(TOKEN_FILE))
@@ -170,6 +229,7 @@ TOUCH_EVERY = 60  # seconds: rewrite the cache timestamp at most this often
 
 def _touch_token():
     # tokens expire after 15 min of INACTIVITY; each successful call extends it (cache refreshed at most once a minute)
+    if HOSTED: return   # the web server owns the token file
     try:
         with _toklock:
             t = json.load(open(TOKEN_FILE))

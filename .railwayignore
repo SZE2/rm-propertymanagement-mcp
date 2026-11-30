@@ -1,0 +1,16 @@
+# Never uploaded to Railway (the Dockerfile copies an explicit allowlist on top of this).
+.env
+.env.*
+.token_cache.json
+local/
+out/
+dev-notes/
+CLAUDE.local.md
+.claude/
+.hermes/
+web/node_modules/
+__pycache__/
+*.log
+*.pdf
+*.docx
+public-tree/

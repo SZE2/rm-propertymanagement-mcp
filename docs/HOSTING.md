@@ -1,0 +1,63 @@
+# Hosting the web server (beta)
+
+**BETA. UNOFFICIAL. Read-only.** The hosted server lets claude.ai, the Claude phone app, ChatGPT and Claude Code use the
+Rent Manager tools by URL. Every person signs in with their **own** Rent Manager login on the server's own page; the chat app
+never sees the password. Rent Manager decides what each person sees. Design and security checklist: [WEB.md](WEB.md).
+
+Someone technical runs this once. Users only need the URL (step 6).
+
+## What it is
+- `web/`: a Node.js server on the official TypeScript MCP SDK. It handles sign-in (OAuth), table cards, PDF download links and
+  feedback, and serves the MCP endpoint at `/mcp`.
+- The Python engine (`server.py`) answers the Rent Manager questions, one process per signed-in user.
+- One Docker image holds both (`Dockerfile`). It needs one small persistent volume at `/data` for the sign-in database.
+
+## 1. Requirements
+- A host that runs a Docker image with a persistent volume and HTTPS (tested on Railway; any similar host works).
+- Rent Manager API access for your company, as for the local setup ([CLAUDE.md](../CLAUDE.md#setup), Step 2).
+- Locally: Python 3.9+, Node.js 24+ (to run the checks), Docker optional.
+
+## 2. Get the API structure (`spec/`)
+The image includes `spec/`, Rent Manager's API structure (no company data). Downloading it needs a login, so build it once on your
+own computer: `python3 setup.py` (about 10 minutes; see CLAUDE.md Step 3). `spec/` is git-ignored and never committed.
+
+## 3. Check before you deploy
+`bash web/gate.sh` runs the type check, the card build, the web tests, the Python tests and the privacy scan. With Docker,
+`bash web/gate.sh <image>` also lists the image and fails if `.env`, `.token_cache.json`, `local/` or `out/` got in.
+The `.dockerignore` is an allowlist, so only the engine, recipes, skills, `spec/` and `web/src` enter the image.
+
+## 4. Settings (environment variables)
+Set these as **secrets** in your host. Never put them in the repo or the image.
+
+| Variable | Required | What it is |
+|---|---|---|
+| `RM_WEB_PUBLIC_URL` | yes | The server's https address, for example `https://rm.example.com`. Never taken from request headers. |
+| `RM_WEB_KEY` | yes | 32 random bytes, base64 (`openssl rand -base64 32`). Encrypts the stored logins. The server refuses to start without it. Changing it signs everyone out. |
+| `RM_WEB_ALLOWED_USERS` | yes, for invite-only | Who may sign in: `company/username` pairs, comma-separated, case-insensitive. Empty means nobody. |
+| `RM_WEB_OPEN_SIGNUP` | no | `1` lets anyone with a valid Rent Manager login sign in (instead of the list above). |
+| `RM_COMPANY` | no | Pre-fills the company code on the sign-in page. |
+| `RM_WEB_ADMIN_TOKEN` | no | 32+ random characters. Turns on `/admin/feedback` (send `Authorization: Bearer <token>`). Without it that page does not exist. |
+| `RM_WEB_GUIDES` | no | Folder of company guides (default `/data/guides`). See WEB.md, "Company guides". |
+
+The image already sets `PORT=8080`, `RM_WEB_STATE=/data/state` and `RM_WEB_TRUST_PROXY=1` (behind the host's HTTPS proxy).
+Health check: `GET /health`.
+
+## 5. Deploy
+1. Build from a folder that holds only the allowlisted files plus `spec/` (the `.dockerignore` enforces this for a plain
+   `docker build`).
+2. Mount the volume at `/data`.
+3. After the deploy: `/health` answers 200, and `/mcp` without a sign-in answers 401 with a `WWW-Authenticate` header.
+
+## 6. Connect a chat app
+Give users the URL `<RM_WEB_PUBLIC_URL>/mcp`.
+- **claude.ai** (also the Claude phone app): Settings > Connectors > Add custom connector > paste the URL > Connect, then sign in
+  on the server's page with company code, Rent Manager username and password.
+- **ChatGPT**: Settings > Apps & Connectors > Advanced settings > Developer mode on. Create a connector with the URL and OAuth;
+  leave client ID and secret empty (the server registers ChatGPT itself). Turn it on per chat (+ > More > Developer mode).
+- **Claude Code**: `claude mcp add --transport http rentmanager <URL>`, then `/mcp` to sign in.
+
+## Privacy
+- Tool results (including tenant names and amounts) go to the chat app's AI provider, as with the local server.
+- The server stores, per user: the Rent Manager login encrypted with `RM_WEB_KEY`, and hashes of OAuth tokens. Results and PDFs
+  sit in a per-user folder on temporary disk; a PDF link works until the user disconnects or for 4 hours, whichever is first.
+- A user who disconnects the app is signed out: the stored login is deleted and their folder removed.

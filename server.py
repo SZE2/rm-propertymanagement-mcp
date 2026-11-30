@@ -18,9 +18,9 @@ class ThreadPoolExecutor(_TPE):
     def submit(self, fn, *a, **k):
         return super().submit(rm.bind(fn), *a, **k)
 
-VERSION = "0.10.0-beta"
-OUT = os.path.join(HERE, "out")   # 5a: RM_OUT env overrides, read at call time via out_dir()
-LOCAL = os.path.join(HERE, "local")
+VERSION = "0.20.0-beta"
+OUT = os.path.join(rm.DATA_DIR or HERE, "out")   # hosted: per-user data dir. 5a: RM_OUT env overrides, read at call time via out_dir()
+LOCAL = os.path.join(rm.DATA_DIR or HERE, "local")
 RECIPES = os.path.join(HERE, "recipes")
 ALIASES = os.path.join(LOCAL, "aliases.json")
 MAX_TEXT = 9000          # max characters returned to the model per call
@@ -625,10 +625,19 @@ FILE_HINT = ("Show this file to the user in the chat if you can: use your file-s
              "then tell the user they can save it from there. If you cannot attach files, give the full path and say it is on their computer. "
              "Only say it is attached or uploaded after that action succeeds.")
 
+# hosted (web) server: each "File: <path>" line becomes a short-lived download link for the signed-in user (web/src/links.ts)
+HOSTED_FILE_HINT = ("Give the user the download link above (it is their file, valid for up to 4 hours while they stay connected; ask again for a fresh link). "
+                    "Do not say it is attached or uploaded. If the user wants you to read or work on the file's contents, call the same "
+                    "tool again with embed=true: the file is then included for you (it uses a lot of context).")
+
+def file_hint():
+    """The reminder under saved files: hosted users get a download link, local users a path on their own computer."""
+    return HOSTED_FILE_HINT if rm.HOSTED else FILE_HINT
+
 def file_lines(*paths, hint=True):
     """'File: <full absolute path>' on its own line per saved file (easy to open), then one reminder line for the model."""
     lines = ["File: %s" % os.path.abspath(p) for p in paths if p]
-    if lines and hint: lines.append(FILE_HINT)
+    if lines and hint: lines.append(file_hint())
     return "\n".join(lines)
 
 _NOTICE = re.compile(r"^MORE: \d+ of \d+ rows shown")
@@ -667,6 +676,7 @@ def clip(text):
 def delivery_mode():
     """RM_DELIVERY: auto (default) offers read_result AND the local path; mcp = read_result only (no host paths, for clients that
     can never see this computer's disk); file = local path only."""
+    if rm.HOSTED: return "mcp"   # a hosted user can never see the server's disk; never show its paths
     m = (os.environ.get("RM_DELIVERY") or "auto").strip().lower()
     return m if m in ("auto", "mcp", "file") else "auto"
 
@@ -812,7 +822,14 @@ _INDEX_REBUILT = [False]
 def _index_current(props):
     return all("billing" in p and "address" in p and "owners" in p for p in props)
 
-_LOC_PROPS = {}
+_LOC_PROPS = {}     # location ("" = default) -> (time, properties): live lists, cached per process (one user per process when hosted)
+PROPS_TTL = 15 * 60
+
+def _cached_live_properties(loc):
+    hit = _LOC_PROPS.get(loc)
+    if not hit or time.time() - hit[0] > PROPS_TTL:
+        hit = _LOC_PROPS[loc] = (time.time(), _live_properties())
+    return hit[1]
 
 def properties(live=False):
     """Property index from local/aliases.json (user-editable nicknames) else live. live=True skips the file.
@@ -820,9 +837,7 @@ def properties(live=False):
     if live: return _live_properties()
     loc = rm.current_location()
     if loc:   # another location = another database: never use local/aliases.json (default location); live list, cached per process
-        if loc not in _LOC_PROPS:
-            _LOC_PROPS[loc] = _live_properties()
-        return _LOC_PROPS[loc]
+        return _cached_live_properties(loc)
     props = None
     try:
         with open(ALIASES, encoding="utf-8") as f:
@@ -838,7 +853,7 @@ def properties(live=False):
             except Exception:
                 pass   # keep the old names-only index; doctor warns
         return props
-    return _live_properties()
+    return _cached_live_properties("")   # no local/aliases.json (e.g. a hosted user): one live read per 15 minutes, not one per call
 
 def write_aliases_stub():
     """Create/refresh local/aliases.json from live /Properties, keeping any aliases the user already added."""
@@ -862,7 +877,63 @@ _STOP = {"llc", "inc", "corp", "co", "ltd", "lp", "llp", "the", "of", "and", "at
 _GENERIC = _STOP | {"property", "apartments", "apartment", "apts", "apt", "condos", "condo", "condominium", "condominiums",
                     "building", "bldg", "complex", "residences"}
 # field label -> score penalty: name/short/alias > billing name > address > owner name; small so a substring hit stays >= CONFIDENT
-_TIERS = {"name": 0, "short name": 0, "alias": 0, "billing name": 2, "address": 4, "owner": 6}
+_TIERS = {"name": 0, "short name": 0, "alias": 0, "billing name": 2, "address": 4, "unit address": 5, "owner": 6}
+_ADDR_FIELDS = ("address", "unit address")
+_ABBR = {"st": "street", "str": "street", "ave": "avenue", "av": "avenue", "rd": "road", "dr": "drive", "blvd": "boulevard",
+         "ln": "lane", "ct": "court", "pl": "place", "pkwy": "parkway", "hwy": "highway", "cir": "circle", "ter": "terrace",
+         "sq": "square", "n": "north", "s": "south", "e": "east", "w": "west"}
+_STREET_WORDS = set(_ABBR.values())
+
+_ADDR_FILLER = {"the", "on", "at", "of", "in", "building", "bldg", "property", "near", "corner"}
+_DESIG = re.compile(r"(?:\b(?:apt|apartment|unit|ste|suite|rm|room)(?:\.?\s+|\.?(?=\d))|#\s*)[a-z0-9-]+\b", re.I)
+
+def _norm_addr(s):
+    """Address text for matching: lower case, no unit designator (apt/unit/suite + its token), St->street etc., filler words dropped."""
+    t = _DESIG.sub(" ", _norm(s))
+    return " ".join(_ABBR.get(w, w) for w in t.split() if w not in _ADDR_FILLER)
+
+def _house_no(t):
+    w = t.split()[:1]
+    return w[0] if w and re.fullmatch(r"\d+[a-z]?", w[0]) else ""
+
+def _addr_score(term_a, nn):
+    """Address match on _norm_addr text. A house number on both sides that differs is never confident (wrong building)."""
+    if not term_a or not nn: return 0
+    tn, cn = _house_no(term_a), _house_no(nn)
+    sc = _score(term_a, nn, True)
+    shared = {w for w in set(term_a.split()) & set(nn.split()) if w not in _STREET_WORDS and not w.isdigit()}
+    if 40 <= sc < 70 and not shared: sc = 0   # only 'street'/'north'/a number in common: not a match
+    if not tn and cn and sc < 70 and term_a in " ".join(nn.split()[1:]): sc = 70   # 'elm street' inside '12 elm street ...'
+    if tn and cn and tn != cn: sc = min(sc, CONFIDENT - 15)
+    return sc
+
+UNITS_TTL = 4 * 3600
+_LOC_UNITS = {}   # location -> (time, {PropertyID: [distinct unit street addresses]}): memory only, per process (= per user when hosted)
+
+def _live_unit_addresses():
+    """Distinct unit street addresses per property (unit designators stripped): paged GET /Units with the primary address only."""
+    rows, _t, _p, s = fetch("/Units", {"fields": "UnitID,PropertyID,PrimaryAddress", "embeds": "PrimaryAddress"}, max_records=100000, partial_ok=True)
+    out, seen = {}, set()
+    for u in rows or []:
+        a = u.get("PrimaryAddress") if isinstance(u, dict) else None
+        if not isinstance(a, dict) or not a.get("Street"): continue
+        street = " ".join(_DESIG.sub(" ", str(a["Street"])).split()).strip(" ,")
+        txt = _addr_text(dict(a, Street=street))
+        key = (u.get("PropertyID"), _norm_addr(street))
+        if not key[1] or key in seen: continue
+        seen.add(key); out.setdefault(u.get("PropertyID"), []).append(txt)
+    return out
+
+def unit_addresses():
+    """Cached unit address directory for the current location; {} when Units cannot be read (no privilege, error): resolve then
+    falls back to the property index alone."""
+    loc = rm.current_location() or ""
+    hit = _LOC_UNITS.get(loc)
+    if not hit or time.time() - hit[0] > UNITS_TTL:
+        try: data = _live_unit_addresses()
+        except (ToolError, rm.RMError): data = {}
+        hit = _LOC_UNITS[loc] = (time.time(), data)
+    return hit[1]
 
 def _score(term_n, nn, loose):
     """0-100 for one normalised term vs one normalised text. loose (billing/address/owner): legal-suffix words do not count as shared words."""
@@ -879,18 +950,26 @@ def _score(term_n, nn, loose):
     if tw & nw: return 40 + 10 * len(tw & nw)
     return int(60 * difflib.SequenceMatcher(None, term_n, nn).ratio()) - 10
 
-def match_detail(term, n=6, props=None):
-    """-> [(score, property, field, matched_text)] best first. A billing/owner-name hit returns every property sharing it (cap 300)."""
-    term_n = _norm(term)
+def match_detail(term, n=6, props=None, units=None):
+    """-> [(score, property, field, matched_text)] best first. A billing/owner-name hit returns every property sharing it (cap 300).
+    units: {PropertyID: [unit addresses]} (unit_addresses()) adds unit street addresses as candidates."""
+    term_n, term_a = _norm(term), _norm_addr(term)
     out = []
     for p in (props if props is not None else properties()):
         cands = [("name", p.get("name")), ("short name", p.get("short"))] + [("alias", x) for x in p.get("aliases") or []]
         cands += [("billing name", x) for x in p.get("billing") or []] + [("address", p.get("address"))] + [("owner", x) for x in p.get("owners") or []]
+        cands += [("unit address", x) for x in (units or {}).get(p["id"], [])]
         best = (0, "", "")
         for fld, txt in cands:
+            if fld in _ADDR_FIELDS:
+                sc = _addr_score(term_a, _norm_addr(txt or ""))
+                if not sc: continue
+                sc -= _TIERS[fld] if sc < 100 else 0
+                if sc > best[0]: best = (sc, fld, txt)
+                continue
             nn = _norm(txt or "")
             if not nn: continue
-            sc = _score(term_n, nn, fld in ("billing name", "address", "owner"))
+            sc = _score(term_n, nn, fld in ("billing name", "owner"))
             sc -= _TIERS[fld] if sc < 100 else 0
             if sc > best[0]: best = (sc, fld, txt)
         if term_n == str(p["id"]): best = (100, "id", str(p["id"]))
@@ -932,9 +1011,12 @@ def resolve_property_ids(value):
         if it.isdigit() and int(it) not in props: refresh()
         if it.isdigit() and int(it) in props:
             ids.append(int(it)); labels.append("%s (ID %s)" % (props[int(it)]["name"], it)); continue
-        m = match_detail(it, props=list(props.values()))
+        m, u = match_detail(it, props=list(props.values())), None
+        if not m or m[0][0] < 70:   # not a clear name: also search unit street addresses (one paged read, cached for hours)
+            u = unit_addresses()
+            if u: m = match_detail(it, props=list(props.values()), units=u) or m
         if (not m or m[0][0] < 70) and refresh():
-            m = match_detail(it, props=list(props.values()))
+            m = match_detail(it, props=list(props.values()), units=u)
         if not m: raise ToolError("No property matches '%s'. Ask the user which property, or call resolve('') to list them, then e.g. params={\"property\": \"Oak Court\"} or the numeric ID." % it)
         if m[0][0] < CONFIDENT:
             raise ToolError("No confident match for '%s'. Closest: %s. Ask the user which property (or give the numeric ID)." % (it, _cands(m)))
@@ -2341,7 +2423,7 @@ def _report_pdf(rep, properties, parameters, save_as):
     if items and pk: sent[pk] = "one PDF per property (see Scope)"
     used = params_used(rep, sent)
     tail = "Scope: %s\n(%.1fs, live)" % (scope, time.time() - t0)
-    if any(r[1] for r in res): tail += "\n" + FILE_HINT
+    if any(r[1] for r in res): tail += "\n" + file_hint()
     if not any(r[1] for r in res): tail += "\nNo PDF was produced; use run_report for this report's data instead."
     if first: tail += "\n" + param_block(rep)   # first use of this report: its whole parameter list
     return used + "\n" + report_reminder(rep) + "\n" + head + "\n" + "\n".join(r[0] for r in res) + "\n" + tail
@@ -3166,6 +3248,9 @@ def t_resolve(term="", kind="property", property=""):
             return "%d active properties (of %d). id | name | short name:\n%s" % (
                 len(act), len(ps), "\n".join("%s | %s | %s" % (p["id"], p["name"], p["short"]) for p in sorted(act, key=lambda p: p["name"].lower())))
         m = match_detail(term)
+        if not m or m[0][0] < 70:   # not a clear name: also search unit street addresses
+            u = unit_addresses()
+            if u: m = match_detail(term, units=u) or m
         if not m: return "No property matches '%s'. resolve('') lists all." % term
         src = "local/aliases.json" if os.path.exists(ALIASES) else "live /Properties"
         rows = "\n".join("%d | %s | %s | %s | %s: %s%s" % (sc, p["id"], p["name"], p["short"], f, t, "" if p.get("active", True) else " | INACTIVE") for sc, p, f, t in m)
@@ -3662,7 +3747,7 @@ def _download_one(ref="", url="", mode="auto", save_as="", return_text=True, cap
         raise
     ctype = h.get("content-type", "")
     out = ["%s | %d bytes | %s | sha256 %s" % (info, size, ctype or "?", sha), file_lines(fp),
-           "Cowork/Claude Code models can read it from this path; Desktop chat models cannot. "
+           HOSTED_FILE_HINT + " " if rm.HOSTED else "Cowork/Claude Code models can read it from this path; Desktop chat models cannot. "
            "It contains tenant data. Files in out/files/ are deleted after %s days." % (os.environ.get("RM_OUT_KEEP_DAYS", "14") or "14")]
     with open(fp, "rb") as f: magic = f.read(4)
     if magic == b"%PDF" and return_text:
@@ -3703,13 +3788,17 @@ POST = {"columns": S("Comma list of columns to keep/order (after flattening, e.g
         "sort": S("Column(s) to sort by; prefix - for descending"), "top": I("Keep only the first N rows (after sort)"),
         "where": S("Local row filter 'Column,op,value' (eq ne gt ge lt le ct)"), "show": I("Rows to show inline (default 40; 10 when the result has over 1000 rows); replies are size-capped, page the rest with read_result")}
 
+EMBED_ARG = B("Hosted server only: also put the file itself into this reply so YOU can read it. Large: it uses a lot of your "
+              "context. Only when the user wants you to work on the file's contents; otherwise give the user the link.")
+EMBED_TOOLS = ("report_pdf", "download_file")
+
 TOOLS = [
     ("find_recipe", "Rent Manager: find a ready-made recipe for a question about tenants, units, delinquency, vacancy, rent roll, lease expirations, ledgers, P&L/NOI. Optional if the run_recipe catalog already shows a fit. Recipes are curated shortcuts; a standard Rent Manager report asked for by name (balance sheet, cash flow, general ledger...) is run with list_reports + run_report.",
      {"query": S("The user's question or key words")}, ["query"], t_find_recipe),
     ("run_recipe", "Rent Manager: run a ready-made recipe by name (delinquency, vacancy, rent roll, P&L, ledgers...).",
      {"name": S("Recipe name from the catalog"), "params": {"type": "object", "description": "e.g. {\"property\": \"Oak Court\", \"period\": \"last month\"}; recipe params may also be given at top level"},
       "show": I("Rows to show inline (default 40; 10 when over 1000 rows); page the rest with read_result")}, ["name"], t_run_recipe),
-    ("resolve", "Rent Manager: turn a property name/nickname into a PropertyID (term='' lists all properties); kind=tenant|unit|owner|vendor searches those by name, live.",
+    ("resolve", "Rent Manager: turn a property name, nickname, owner LLC, property address or unit street address into a PropertyID (term='' lists all properties); kind=tenant|unit|owner|vendor searches those by name, live.",
      {"term": S("Name, nickname, or part of it"), "kind": S("property (default), tenant, unit, owner, vendor"),
       "property": S("Optional property to narrow tenant/unit search")}, [], t_resolve),
     ("search_models", "Rent Manager: when no recipe fits, find API resources (tables such as tenants, units, charges, work orders) for some words; also lists related reports and recipes.",
@@ -3751,13 +3840,13 @@ TOOLS = [
     ("download_file", "Rent Manager: get a file found by find_attachments. mode=auto: text-like files (txt csv json xml html eml md) come back as text; PDFs/images/docs are saved to out/files/ plus extracted PDF text when a PDF library exists. Use the saved path with local file tools if this client has them; otherwise give the user the path. text: in memory only, nothing saved; link: current signed DownloadURL (secret, never post it); save: always save. file_ref may be a list (max 20).",
      {"file_ref": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}], "description": "file_ref(s) from find_attachments"},
       "download_url": S("Alternative: a rentmanager.com download link"), "mode": S("auto (default) | text | link | save"),
-      "save_as": S("Saved file name (no path)"), "return_text": B("Return text of text/PDF files (default true)")}, [], t_download_file),
+      "save_as": S("Saved file name (no path)"), "return_text": B("Return text of text/PDF files (default true)"), "embed": EMBED_ARG}, [], t_download_file),
     ("locations", "Rent Manager: list the locations (separate databases, IDs repeat) this API user can use; every tool takes location=<name or id>.",
      {}, [], t_locations),
     ("report_pdf", "Rent Manager: PDF of a built-in report (PDF rent roll, PDF aged receivables...), one PDF file per property, saved to out/ for the USER to open. To answer questions about a report's content use run_recipe/run_report data, not the PDF.",
      {"report": S("Report ID or name, e.g. 67 (RentRoll)"),
       "properties": {"anyOf": [{"type": "string"}, {"type": "integer"}, {"type": "array", "items": {"type": ["string", "integer"]}}], "description": "Property names/IDs (list, comma string or one ID); one PDF each; empty = one portfolio-wide PDF"},
-      "parameters": S("Other report options Key,Value;Key2,Value2 (see report_info)"), "save_as": S("File name prefix")}, ["report"], t_report_pdf),
+      "parameters": S("Other report options Key,Value;Key2,Value2 (see report_info)"), "save_as": S("File name prefix"), "embed": EMBED_ARG}, ["report"], t_report_pdf),
     ("read_result", "Rent Manager: page through the full table of an earlier reply that ended with a MORE line (its result_id). Returns CSV rows from offset, whole rows up to max_chars; the last line gives the next offset or says all rows were delivered. Reads the saved result; nothing is re-queried.",
      {"result_id": S("result_id from the MORE line"), "offset": I("First row, 0-based (the MORE/Next line gives it)"),
       "limit": I("Max rows in this page (default: as many as fit max_chars)"), "columns": S("Comma list of columns to return (default all)"),
@@ -3840,6 +3929,7 @@ def call_tool(name, args):
     prev = rm.current_location()
     try:
         if loc: rm.set_location(loc["id"])
+        if name in EMBED_TOOLS: args.pop("embed", None)   # handled by the hosted web server (attaches the saved file)
         out = fn(**args)
     finally:
         rm.set_location(prev)
@@ -3870,7 +3960,7 @@ def call_log(tool, args, secs, err, chars, head="", not_run=False):
     NOT RUN reply (masked too; NOT RUN replies also get "notRun": true).
     The file rotates at 5 MB to <name>.1.jsonl (one backup). Never raises."""
     path = os.environ.get("RM_MCP_LOG")
-    if path is None: path = os.path.join(rm.HERE, "local", "mcp_calls.jsonl")
+    if path is None: path = os.path.join(LOCAL, "mcp_calls.jsonl")
     if path.lower() in ("", "off", "0", "false"): return
     try:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)

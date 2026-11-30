@@ -1,0 +1,115 @@
+// The ONLY module allowed to talk to Rent Manager (docs/WEB.md "Read-only"). It exposes exactly two calls:
+// get(path) for documented GET reads on the allowlist, and login() = POST /Authentication/AuthorizeUser.
+// There is no method parameter, no raw URL and no request body anywhere else, so no caller can write.
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+
+export class RmError extends Error {}
+export class SessionExpired extends RmError { constructor() { super("RM_SESSION_EXPIRED: the Rent Manager session ended; sign in again"); } }
+export class LoginRejected extends RmError {}
+
+const LOGIN_PATH = "/Authentication/AuthorizeUser";
+// Workflow GET endpoints can act (clone, merge, generate files, take numbers, prepare imports): refused unless listed here.
+const WORKFLOW_ALLOWED = new Set(["Reports/RunReport", "Reports/DownloadFile"]);
+const SEG = "(?:\\d+|\\(\\d+(?:,\\d+)*\\))";   // an id or an id list "(1,2)"
+// Method names that read like actions are refused even when documented as GET (belt and braces; the engine needs none).
+const ACTION = /^(?:Generate|Prepare|Clone|Replace|Merge|Print|Send|Run|Process|Post|Void|Reverse|Approve|Import|Apply|Calculate|Execute|Save|Delete|Create|Update|Close|Download|Get)(?=[A-Z]|$)|Next[A-Za-z]*Number/;
+const ACTION_OK = /^(?:Create|Update|Close|Delete)(?:Web)?User$/;   // the related user record (who created/updated/closed it)
+
+interface Method { Name: string; HasGet: boolean; HasSingleGet: boolean; HasMultiGet: boolean; HasGetAll: boolean; IDIsParameter: boolean; IsWorkflowEndpoint?: boolean }
+
+/** GET path patterns from the API structure (spec/methods/<Controller>.json): only methods documented as GET reads. */
+export function buildAllowlist(methodsDir: string): RegExp {
+  const alts: string[] = [];
+  for (const f of readdirSync(methodsDir)) {
+    if (!f.endsWith(".json")) continue;
+    const c = f.slice(0, -5);
+    if (!/^[A-Za-z0-9]+$/.test(c)) continue;
+    for (const m of JSON.parse(readFileSync(path.join(methodsDir, f), "utf8")) as Method[]) {
+      if (!m.HasGet || !/^[A-Za-z0-9]+$/.test(m.Name)) continue;
+      const needed = WORKFLOW_ALLOWED.has(`${c}/${m.Name}`);
+      if (!needed && (m.IsWorkflowEndpoint || (m.Name !== "Get" && ACTION.test(m.Name) && !ACTION_OK.test(m.Name)))) continue;
+      if (m.Name === "Get") {
+        if (m.HasMultiGet || m.HasGetAll) alts.push(`${c}`);
+        if (m.HasSingleGet) alts.push(`${c}/${SEG}`);
+      } else {
+        if (m.IDIsParameter) alts.push(`${c}/${SEG}/${m.Name}`);
+        if (m.HasGetAll || !m.IDIsParameter) alts.push(`${c}/${m.Name}`);
+      }
+    }
+  }
+  if (!alts.length) throw new RmError(`no GET methods found in ${methodsDir}`);
+  return new RegExp(`^/(?:${alts.join("|")})$`);
+}
+
+/** A Rent Manager company code: it becomes part of a hostname, so only letters, digits and dashes. */
+export const COMPANY_RE = /^[A-Za-z0-9-]{1,63}$/;
+export type RmFor = (company: string) => RmClient;
+
+export interface RmOptions { baseUrl: string; allow: RegExp; timeoutMs?: number; ratePerSec?: number; fetchImpl?: typeof fetch }
+export interface RmResponse { status: number; headers: Headers; body: unknown }
+
+export class RmClient {
+  private o: Required<Omit<RmOptions, "fetchImpl">> & { fetchImpl: typeof fetch };
+  private next = 0;   // throttle: earliest time of the next request
+  constructor(o: RmOptions) {
+    if (!/^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(o.baseUrl)) throw new RmError("bad Rent Manager base URL");
+    this.o = { timeoutMs: 90_000, ratePerSec: 7, fetchImpl: fetch, ...o };
+  }
+
+  /** True when the path is a documented GET read (no query string). */
+  allowed(p: string): boolean { return this.o.allow.test(p); }
+
+  /** GET a documented read. Refused before sending when the path is not on the allowlist. 401 -> SessionExpired. */
+  async get(p: string, token: string, opts: { params?: Record<string, string | number | undefined>; location?: string } = {}): Promise<RmResponse> {
+    if (!this.allowed(p)) throw new RmError(`read-only: GET ${p} is not a documented Rent Manager read`);
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(opts.params ?? {})) if (v !== undefined && v !== "") q.set(k, String(v));
+    const headers: Record<string, string> = { "x-rm12api-apitoken": token };
+    if (opts.location) {
+      if (!/^\d{1,9}$/.test(opts.location)) throw new RmError("bad location id");
+      headers["x-rm12api-locationid"] = opts.location;
+    }
+    const url = this.o.baseUrl + p + (q.size ? `?${q.toString().replace(/%2C/g, ",").replace(/%28/g, "(").replace(/%29/g, ")").replace(/%3B/g, ";")}` : "");
+    for (let attempt = 0, r429 = 0; ; attempt++) {
+      const r = await this.send("GET", url, headers);
+      if (r.status === 401) throw new SessionExpired();
+      if (r.status === 429 && r429++ < 5) { await sleep(retryAfter(r.headers)); continue; }
+      if ([502, 503, 504].includes(r.status) && attempt === 0) { await sleep(1000); continue; }   // a GET is safe to repeat once
+      return { status: r.status, headers: r.headers, body: await parse(r) };
+    }
+  }
+
+  /** The single non-GET call. Returns the session token. The password is never put in an error, log or return value. */
+  async login(username: string, password: string): Promise<string> {
+    const r = await this.send("POST", this.o.baseUrl + LOGIN_PATH, { "content-type": "application/json" },
+      JSON.stringify({ UserName: username, Password: password }));
+    const body = await parse(r);
+    if (r.status === 200) {
+      const tok = typeof body === "string" ? body : (body as { Token?: string })?.Token;
+      if (tok) return tok;
+    }
+    if (r.status === 401 || r.status === 400 || r.status === 403) throw new LoginRejected("Rent Manager did not accept this username and password");
+    throw new RmError(`Rent Manager sign-in failed (HTTP ${r.status})`);
+  }
+
+  // The one place a request leaves this server. Only GET and the login POST can reach it (see get/login).
+  private async send(method: "GET" | "POST", url: string, headers: Record<string, string>, body?: string): Promise<Response> {
+    if (method === "POST" && url !== this.o.baseUrl + LOGIN_PATH) throw new RmError("read-only: only the login may POST");
+    const now = Date.now(), wait = this.next - now;
+    this.next = Math.max(now, this.next) + 1000 / this.o.ratePerSec;
+    if (wait > 0) await sleep(wait);
+    return this.o.fetchImpl(url, { method, headers, body, redirect: "error", signal: AbortSignal.timeout(this.o.timeoutMs) });
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+function retryAfter(h: Headers) {
+  const reset = Number(h.get("x-ratelimit-reset"));
+  return Number.isFinite(reset) && reset > 0 ? Math.min(60_000, Math.max(1000, reset * 1000 - Date.now())) : 5000;
+}
+async function parse(r: Response): Promise<unknown> {
+  const t = (await r.text()).replace(/^﻿/, "");
+  if (!t) return null;
+  try { return JSON.parse(t); } catch { return t; }
+}

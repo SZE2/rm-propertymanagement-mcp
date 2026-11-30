@@ -122,8 +122,9 @@ def main():
                 res = S.find_resource(q["resource"].replace("{tenant}", "1"))
                 _, _, _, _, probs = S.validate(res["model"], q.get("fields", ""), q.get("embeds", ""),
                                                ";".join(c.split("|", 1)[-1] for c in q.get("filters", []) if "{" not in c.split("|", 1)[-1]), q.get("orderby", ""))
-                mk = (r.get("post") or {}).get("mark")   # second (flagging) query of a recipe must validate too
-                if mk and not probs:
+                mks = (r.get("post") or {}).get("mark") or []   # flagging queries of a recipe must validate too (one mark or a list, as in server.py)
+                for mk in (mks if isinstance(mks, list) else [mks]):
+                    if probs: break
                     _, _, _, _, probs = S.validate(res["model"], mk["key"], "", ";".join(c.split("|", 1)[-1] for c in mk.get("filters", []) if "{" not in c.split("|", 1)[-1]), "")
                 if probs: raise S.ToolError("; ".join(probs))
         except Exception as e:

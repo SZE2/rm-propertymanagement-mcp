@@ -1,0 +1,29 @@
+[
+ {
+  "Name": "Get",
+  "HasGet": true,
+  "HasSingleGet": true,
+  "HasMultiGet": true,
+  "HasGetAll": false,
+  "IDIsParameter": true,
+  "IsWorkflowEndpoint": false
+ },
+ {
+  "Name": "RunReport",
+  "HasGet": true,
+  "HasSingleGet": true,
+  "HasMultiGet": false,
+  "HasGetAll": false,
+  "IDIsParameter": true,
+  "IsWorkflowEndpoint": true
+ },
+ {
+  "Name": "DownloadFile",
+  "HasGet": true,
+  "HasSingleGet": true,
+  "HasMultiGet": false,
+  "HasGetAll": false,
+  "IDIsParameter": false,
+  "IsWorkflowEndpoint": true
+ }
+]

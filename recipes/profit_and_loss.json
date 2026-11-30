@@ -55,7 +55,7 @@
  },
  "post": {
   "where": "?!show_hidden_rows|HideRow,eq,False",
-  "columns": "GLAccountName,GLAccountTypeName,Amount,Percent",
+  "columns": "GLAccountName,GLAccountTypeName,Amount,Percent,IndentationLevel,Parent",
   "show": 150
  }
 }

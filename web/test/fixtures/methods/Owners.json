@@ -1,0 +1,20 @@
+[
+ {
+  "Name": "Get",
+  "HasGet": true,
+  "HasSingleGet": true,
+  "HasMultiGet": true,
+  "HasGetAll": false,
+  "IDIsParameter": true,
+  "IsWorkflowEndpoint": false
+ },
+ {
+  "Name": "GenerateNACHAFile",
+  "HasGet": true,
+  "HasSingleGet": true,
+  "HasMultiGet": false,
+  "HasGetAll": false,
+  "IDIsParameter": true,
+  "IsWorkflowEndpoint": true
+ }
+]
