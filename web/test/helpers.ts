@@ -2,7 +2,7 @@
 import http from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,4 +58,13 @@ export async function callTool(url: string, token: string, name: string, args: R
   if (r.status !== 200) return { status: r.status, isError: true, text: "" };
   const t = await r.text(); const m = t.match(/^data: (.*)$/m); const j = JSON.parse(m ? m[1] : t);
   return { status: 200, isError: !!j.result?.isError, text: (j.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("\n") };
+}
+
+/** Recorded answers of the original engine: [case, answer] pairs; a case is a list of args or {args, kwargs}. */
+export function golden(file: string): [unknown[] | { args: unknown[]; kwargs?: Record<string, unknown> }, unknown][] {
+  return JSON.parse(readFileSync(path.join(WEB, "test", "golden", file), "utf8"));
+}
+/** The answer, or the error as the engine reports it ("ToolError: ..."), for comparing with golden(). */
+export function outcome(f: () => unknown): unknown {
+  try { return f(); } catch (e) { return { __error__: `${(e as Error).name}: ${(e as Error).message}` }; }
 }
