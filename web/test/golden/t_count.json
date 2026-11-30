@@ -1,0 +1,8 @@
+[[{"args": ["Units", ""]}, "count /Units = 2345\nScope: All properties the API user can see (11 active of 12)\n(<T>s, live)"],
+[{"args": ["Units", "PropertyID,eq,3"]}, "count /Units where PropertyID,eq,3 = 2345\nScope: Property: Cedar Row (ID 3)\n(<T>s, live)"],
+[{"args": ["Tenants", "TenantID,in,(1,2,3)"]}, "count /Tenants where TenantID,in,(1,2,3) = 1500\nScope: filtered by TenantID in (1,2,3) (not the whole portfolio)\n(<T>s, live)"],
+[{"args": ["Units", "Bogus,eq,1"]}, ["ERR", "ToolError", "Fix and retry:\n- filter field 'Bogus' not filterable on Unit. Close filterable fields: (none). (describe_model(section=filters) lists all)"]],
+[{"args": ["Tenants/Leases", ""]}, ["ERR", "NotRun", "Tenants/Leases needs an ID: use Tenants/{id}/Leases. For several Tenants at once, embed it on the list instead: resource='Tenants', fields='TenantID,Leases.<field>' with your filters (one request, no ID loop)"]],
+[{"args": ["Nope", ""]}, ["ERR", "NotRun", "Unknown resource 'Nope'. Did you mean: Notes, Pets, JobTypes, Invoices"]],
+[{"args": ["Units", "PropertyID,in,(1,2,5)"]}, "count /Units where PropertyID,in,(1,2,5) = 2345\nScope: Property: Sample Court (ID 1), Maple Commons (ID 2), Oak Court Apartments (ID 5)\n(<T>s, live)"],
+[{"args": ["Leases", "UnitID,eq,101"]}, "count /Leases where UnitID,eq,101 = 30\nScope: filtered by UnitID in (101) (not the whole portfolio)\n(<T>s, live)"]]

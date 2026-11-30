@@ -179,3 +179,16 @@ export function keyOf(v: Cell | undefined): string {
   if (typeof v === "string") return "s" + v;
   return "o" + dumps(v);
 }
+
+/** Python ==: numbers and bools by value (1 == 1.0 == True), dicts by content in any key order, lists in order. */
+export function pyEq(a: Cell | undefined, b: Cell | undefined): boolean {
+  if (a instanceof Map || b instanceof Map) {
+    if (!(a instanceof Map && b instanceof Map) || a.size !== b.size) return false;
+    for (const [k, v] of a) if (!b.has(k) || !pyEq(v, b.get(k))) return false;
+    return true;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => pyEq(x, b[i]));
+  const numeric = (x: Cell | undefined) => typeof x === "number" || typeof x === "bigint" || typeof x === "boolean";
+  if (numeric(a) && numeric(b)) return keyOf(a) === keyOf(b) && !Number.isNaN(a as number);
+  return (a ?? null) === (b ?? null);
+}

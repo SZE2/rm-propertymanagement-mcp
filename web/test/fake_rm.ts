@@ -26,9 +26,17 @@ const DATA = {
   "/Properties": PROPS,
   "/Owners": mk(3, (i) => JSON.stringify({ OwnerID: i, Name: ["Pat Owner", "Alpha Holdings LLC", null][i - 1] })),
   "/Units": mk(2345, (i) => `{"UnitID":${i},"Name":"U-${i}","Rent":${1200 + (i % 7) * 0.5}${i % 7 === 0 ? ".0" : ""},"PropertyID":${(i % 9) + 1}}`),
-  "/Tenants": mk(1500, (i) => `{"TenantID":${i},"Name":"T${i}","Balance":${(i % 13) * 10.25}}`),
+  "/Tenants": mk(1500, (i) => `{"TenantID":${i},"Name":"T${i}","Balance":${(i % 13) * 10.25},"Status":"${["Current", "Past", "Future"][i % 3]}"}`),
   "/Charges": mk(700, (i) => `{"ChargeID":${i},"Amount":${i}.0}`),
   "/Transactions": mk(1200, (i) => `{"ID":${i},"Date":"2026-01-${String((i % 28) + 1).padStart(2, "0")}T00:00:00"}`),
+  "/RecurringCharges": mk(60, (i) => JSON.stringify({ RecurringChargeID: i, EntityType: "Tenant", EntityKeyID: (i % 12) + 1, UnitID: (i % 12) + 101,
+    Amount: [1200.0, 350.5, 25, 900, 0.125][i % 5], FromDate: `202${4 + (i % 3)}-0${(i % 9) + 1}-01T00:00:00`, ToDate: i % 4 === 0 ? `2025-12-31T00:00:00` : null,
+    ChargeType: { Name: ["RC", "HAP", "PET", "RC", "LATE"][i % 5], Description: ["Rent Charge", "HAP Payment", "Pet Rent", "Rent Charge", "Late Fee"][i % 5] } })),
+  "/Tenants/7/Transactions": mk(40, (i) => JSON.stringify({ TransactionID: i, TransactionDate: `2026-0${(i % 9) + 1}-0${(i % 3) + 1}T00:00:00`, TransactionType: i % 4 === 0 ? "Payment" : "Charge",
+    Description: ["Rent Charge", "Payment", "HAP Payment", "Late Fee"][i % 4], Amount: i % 4 === 0 ? -1200.0 : [1200.0, 0, 300, 50][i % 4], SubsidyID: i % 8 === 0 ? 3 : -1, UnitID: 101 })),
+  "/Tenants/5/HistoryNotes": mk(3, (i) => `{"HistoryNoteID":${i},"Note":"n${i}","CreateDate":"2026-01-0${i}T00:00:00"}`),
+  "/Tenants/6/HistoryNotes": mk(2, (i) => `{"HistoryNoteID":${10 + i},"Note":"m${i}","CreateDate":"2026-02-0${i}T00:00:00"}`),
+  "/Leases": mk(30, (i) => JSON.stringify({ LeaseID: i, TenantID: i, UnitID: 100 + i, PropertyID: (i % 3) + 1, StartDate: `2025-0${(i % 9) + 1}-01T00:00:00`, EndDate: null, MoveInDate: null, MoveOutDate: i % 5 ? null : "2026-01-31T00:00:00" })),
   "/Bad": mk(30, (i) => `{"ID":${i}}`),
 };
 const OOM = '{"Message":"An error has occurred.","DeveloperMessage":"Exception of type System.OutOfMemoryException was thrown."}';

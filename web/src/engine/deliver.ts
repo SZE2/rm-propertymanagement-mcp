@@ -5,7 +5,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync, 
 import path from "node:path";
 import type { Ctx } from "./context.ts";
 import { ToolError } from "./errors.ts";
-import { dumps, parseJson, pyStr, type Cell, type Dict } from "./py.ts";
+import { dumps, parseJson, pyEq, pyStr, type Cell, type Dict } from "./py.ts";
 import { flattenRows, fmt, type Row } from "./rows.ts";
 
 export const MAX_TEXT = 9000, SHOW_ROWS = 40, INLINE_RESERVE = 1000, PAGE_CHARS = 20000, PAGE_CHARS_MAX = 60000;
@@ -159,7 +159,7 @@ export function showPlan(ctx: Ctx, show: unknown, n: number): [number, boolean] 
 export function deliver(ctx: Ctx, shown: Row[], nshown: number, jp: string, cp: string | null, savedRows: Row[] | null = null, large = false): string {
   const mode = ctx.delivery;
   if (nshown >= shown.length) return mode !== "mcp" ? fileLines(ctx, [jp, cp], false) : "";
-  const src = cp && savedRows !== null && shown === savedRows ? cp : saveView(ctx, jp, shown);
+  const src = cp && savedRows !== null && pyEq(shown, savedRows) ? cp : saveView(ctx, jp, shown);   // Python ==, not identity
   const rid = resultId(src), file = path.resolve(src), rr = `read_result(result_id='${rid}', offset=${nshown})`;
   let note = `MORE: ${nshown} of ${shown.length} rows shown${large ? ` (LARGE RESULT: ${shown.length} rows)` : ""}; the rest is NOT in this reply. `;
   if (mode === "mcp") note += `${rr} pages it (any client)`;
