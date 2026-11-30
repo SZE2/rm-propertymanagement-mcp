@@ -7,6 +7,10 @@ On 2026-10-19 the public git history was reset to start at 0.10.0-beta. The entr
 
 ## [Unreleased]
 
+## [0.11.0-beta] - 2026-11-30
+
+Last stable release of the local-only server (Python, stdio). The next release adds the hosted web server.
+
 - Fixed: `query` and `count` on `RecurringCharges` with a `PropertyID` or `TenantID` filter now stop before sending anything and name the filters that work (`Unit.PropertyID`, `EntityKeyID` with `EntityType,eq,Tenant`, `UnitID`). The spec lists both filters, but the live API answers HTTP 500, so before this the call failed only after a round trip. `describe_model` no longer lists them as filters. The list lives in `concepts.json` (`bad_filters`, reason in `bad_filter_notes`).
 - Added: MCP protocol 2026-07-28 (stateless). A client may skip `initialize` and send the protocol version and its capabilities in each request's `_meta`; `server/discover` returns the supported versions, capabilities and instructions. Results on this path carry `resultType`, the server identity in `_meta`, and cache hints (`ttlMs`, `cacheScope`) on list, read and discover results. An unsupported version gets error `-32022` with the supported list. Clients that use `initialize` (2024-11-05, 2025-03-26, 2025-06-18) get exactly the same answers as before.
 - Added: skills over MCP. The server serves its Rent Manager workflows as Agent Skills (extension `io.modelcontextprotocol/skills`): `skills/list`, `skills/get` and `resources/read` on `skill://<name>/<file>` URIs. Seven generic skills ship in `skills/` (built-in reports and basis, last rent for vacant units, rent roll reconciliation, delinquency review, occupancy and vacancy counts, unit custom fields, prospects and preleasing). Skills for one installation go in `local/skills/` and are never published. Clients without the extension find the guide URIs in the server instructions and in tool replies, and read them with `resources/read`; `resources/list` stays empty. `RM_MCP_SKILLS=0` turns it off.
@@ -92,5 +96,6 @@ First public release. Unofficial, read-only, beta.
 
 Before this release the project went through internal development iterations (labelled v1 to v10 in private notes). They were never published and are not part of the public version history.
 
-[Unreleased]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.10.0-beta...HEAD
+[Unreleased]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.11.0-beta...HEAD
+[0.11.0-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.10.0-beta...v0.11.0-beta
 [0.10.0-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/releases/tag/v0.10.0-beta

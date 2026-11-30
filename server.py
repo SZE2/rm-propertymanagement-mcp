@@ -18,7 +18,7 @@ class ThreadPoolExecutor(_TPE):
     def submit(self, fn, *a, **k):
         return super().submit(rm.bind(fn), *a, **k)
 
-VERSION = "0.10.0-beta"
+VERSION = "0.11.0-beta"
 OUT = os.path.join(HERE, "out")   # 5a: RM_OUT env overrides, read at call time via out_dir()
 LOCAL = os.path.join(HERE, "local")
 RECIPES = os.path.join(HERE, "recipes")
