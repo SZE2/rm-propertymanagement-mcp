@@ -48,10 +48,12 @@ export type RmFor = (company: string) => RmClient;
 
 export interface RmOptions { baseUrl: string; allow: RegExp; timeoutMs?: number; ratePerSec?: number; fetchImpl?: typeof fetch }
 export interface RmResponse { status: number; headers: Headers; body: unknown }
+export type GetOpts = { params?: Record<string, unknown>; location?: string; timeoutMs?: number; text?: boolean };
 
 export class RmClient {
   private o: Required<Omit<RmOptions, "fetchImpl">> & { fetchImpl: typeof fetch };
   private next = 0;   // throttle: earliest time of the next request
+  private rate: { remaining: string | null; reset: string | null } = { remaining: null, reset: null };   // last x-ratelimit-* seen
   constructor(o: RmOptions) {
     if (!/^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(o.baseUrl)) throw new RmError("bad Rent Manager base URL");
     this.o = { timeoutMs: 90_000, ratePerSec: 7, fetchImpl: fetch, ...o };
@@ -60,23 +62,29 @@ export class RmClient {
   /** True when the path is a documented GET read (no query string). */
   allowed(p: string): boolean { return this.o.allow.test(p); }
 
-  /** GET a documented read. Refused before sending when the path is not on the allowlist. 401 -> SessionExpired. */
-  async get(p: string, token: string, opts: { params?: Record<string, string | number | undefined>; location?: string } = {}): Promise<RmResponse> {
+  /** GET a documented read. Refused before sending when the path is not on the allowlist. 401 -> SessionExpired.
+   *  text=true returns the body as text (the engine parses it with Python number semantics). */
+  async get(p: string, token: string, opts: GetOpts = {}): Promise<RmResponse> {
     if (!this.allowed(p)) throw new RmError(`read-only: GET ${p} is not a documented Rent Manager read`);
-    const q = new URLSearchParams();
-    for (const [k, v] of Object.entries(opts.params ?? {})) if (v !== undefined && v !== "") q.set(k, String(v));
     const headers: Record<string, string> = { "x-rm12api-apitoken": token };
     if (opts.location) {
       if (!/^\d{1,9}$/.test(opts.location)) throw new RmError("bad location id");
       headers["x-rm12api-locationid"] = opts.location;
     }
-    const url = this.o.baseUrl + p + (q.size ? `?${q.toString().replace(/%2C/g, ",").replace(/%28/g, "(").replace(/%29/g, ")").replace(/%3B/g, ";")}` : "");
+    const q = urlencode(opts.params ?? {}), url = this.o.baseUrl + p + (q ? `?${q}` : "");
     for (let attempt = 0, r429 = 0; ; attempt++) {
-      const r = await this.send("GET", url, headers);
+      let r: Response;
+      try { r = await this.send("GET", url, headers, undefined, opts.timeoutMs); }
+      catch (e) {   // a network failure (not a timeout) is retried once: a GET is safe to repeat
+        if (attempt > 0 || (e as Error).name === "TimeoutError") throw e;
+        await sleep(1000); continue;
+      }
+      this.rate = { remaining: r.headers.get("x-ratelimit-remaining"), reset: r.headers.get("x-ratelimit-reset") };
       if (r.status === 401) throw new SessionExpired();
       if (r.status === 429 && r429++ < 5) { await sleep(retryAfter(r.headers)); continue; }
-      if ([502, 503, 504].includes(r.status) && attempt === 0) { await sleep(1000); continue; }   // a GET is safe to repeat once
-      return { status: r.status, headers: r.headers, body: await parse(r) };
+      if ([502, 503, 504].includes(r.status) && attempt === 0) { await sleep(1000); continue; }
+      const t = (await r.text()).replace(/^\uFEFF/, "");
+      return { status: r.status, headers: r.headers, body: opts.text ? t : parse(t) };
     }
   }
 
@@ -84,7 +92,7 @@ export class RmClient {
   async login(username: string, password: string): Promise<string> {
     const r = await this.send("POST", this.o.baseUrl + LOGIN_PATH, { "content-type": "application/json" },
       JSON.stringify({ UserName: username, Password: password }));
-    const body = await parse(r);
+    const body = parse((await r.text()).replace(/^\uFEFF/, ""));
     if (r.status === 200) {
       const tok = typeof body === "string" ? body : (body as { Token?: string })?.Token;
       if (tok) return tok;
@@ -94,12 +102,15 @@ export class RmClient {
   }
 
   // The one place a request leaves this server. Only GET and the login POST can reach it (see get/login).
-  private async send(method: "GET" | "POST", url: string, headers: Record<string, string>, body?: string): Promise<Response> {
+  private async send(method: "GET" | "POST", url: string, headers: Record<string, string>, body?: string, timeoutMs?: number): Promise<Response> {
     if (method === "POST" && url !== this.o.baseUrl + LOGIN_PATH) throw new RmError("read-only: only the login may POST");
     const now = Date.now(), wait = this.next - now;
     this.next = Math.max(now, this.next) + 1000 / this.o.ratePerSec;
     if (wait > 0) await sleep(wait);
-    return this.o.fetchImpl(url, { method, headers, body, redirect: "error", signal: AbortSignal.timeout(this.o.timeoutMs) });
+    const rem = this.rate.remaining;   // nearly out of requests for this window: wait for the reset, as the engine did
+    if (rem !== null && /^\d+$/.test(rem) && Number(rem) < 15)
+      await sleep(this.rate.reset && /^\d+$/.test(this.rate.reset) ? Math.min(30_000, Math.max(1000, Number(this.rate.reset) * 1000 - Date.now())) : 5000);
+    return this.o.fetchImpl(url, { method, headers, body, redirect: "error", signal: AbortSignal.timeout(timeoutMs ?? this.o.timeoutMs) });
   }
 }
 
@@ -108,8 +119,16 @@ function retryAfter(h: Headers) {
   const reset = Number(h.get("x-ratelimit-reset"));
   return Number.isFinite(reset) && reset > 0 ? Math.min(60_000, Math.max(1000, reset * 1000 - Date.now())) : 5000;
 }
-async function parse(r: Response): Promise<unknown> {
-  const t = (await r.text()).replace(/^﻿/, "");
+function parse(t: string): unknown {
   if (!t) return null;
   try { return JSON.parse(t); } catch { return t; }
+}
+/** Python's urlencode(params, safe=",;()"): quote_plus, letters/digits/_.-~ and ,;() kept; None and "" dropped; values as str(). */
+export function urlencode(params: Record<string, unknown>): string {
+  const q = (s: string) => Array.from(new TextEncoder().encode(s)).map((b) => {
+    const c = String.fromCharCode(b);
+    return /[A-Za-z0-9_.\-~,;()]/.test(c) ? c : b === 0x20 ? "+" : "%" + b.toString(16).toUpperCase().padStart(2, "0");
+  }).join("");
+  return Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "")
+    .map(([k, v]) => `${q(k)}=${q(typeof v === "boolean" ? (v ? "True" : "False") : String(v))}`).join("&");
 }
