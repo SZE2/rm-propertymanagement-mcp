@@ -82,3 +82,5 @@ web/test/fixtures/methods/*
 web/test/harness/*
 tests/test_unit_directory.py
 docs/HOSTING.md
+web/src/engine/*.ts
+web/test/golden/*
