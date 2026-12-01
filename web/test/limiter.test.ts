@@ -18,3 +18,13 @@ test("per-user order, global cap, timeout keeps the slot", async () => {
   assert.equal(await b, "b");
   assert.equal(await l.run("u3", job("c2", 5)), "c2");   // slots are free again
 });
+
+test("a call that never ends does not lock its user out: one queued behind it answers timeout and never runs; later ones run", async () => {
+  const l = new CallLimiter(4, 50);
+  let ran = false;
+  const [a, b] = await Promise.all([l.run("u", () => new Promise(() => {})), l.run("u", async () => { ran = true; return "x"; })]);
+  assert.deepEqual([a, b], ["timeout", "timeout"]);
+  assert.equal(ran, false);
+  assert.equal(await l.run("u", async () => "z"), "z");   // after the stuck call's deadline the user's turn is free again
+  assert.equal(await l.run("other", async () => "y"), "y");   // other users are not affected
+});

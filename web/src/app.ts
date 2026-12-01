@@ -113,19 +113,25 @@ export class CallLimiter {
   private max: number; private timeoutMs: number;
   constructor(max: number, timeoutMs: number) { this.max = max; this.timeoutMs = timeoutMs; }
   async run<T>(user: string, work: () => Promise<T>): Promise<T | "busy" | "timeout"> {
-    const prev = this.tails.get(user) ?? Promise.resolve();
+    const deadline = Date.now() + this.timeoutMs, prev = this.tails.get(user) ?? Promise.resolve();
     let done!: () => void;
-    const tail = prev.then(() => new Promise<void>((r) => (done = r)));
+    // the user's turn ends when the call ends or at its deadline (as the old worker was killed then), so a stuck call never locks
+    // the user out; it keeps its global slot until it really ends. The callback runs before the await below, so done is set.
+    const tail = prev.then(() => new Promise<void>((r) => { done = r; setTimeout(r, Math.max(0, deadline - Date.now())).unref(); }));
     this.tails.set(user, tail);
     void tail.then(() => { if (this.tails.get(user) === tail) this.tails.delete(user); });
-    await prev;
-    if (this.running >= this.max) { done(); return "busy"; }
-    this.running++;
-    const job = work().finally(() => { this.running--; done(); });
-    job.catch(() => {});   // a call answered "timeout" may still fail later: nobody waits for it any more
+    // the clock starts at submission: a call still queued behind a stuck one answers "timeout" and never runs
+    const exec = (async (): Promise<T | "busy" | "timeout"> => {
+      await prev;
+      if (Date.now() >= deadline) { done(); return "timeout"; }
+      if (this.running >= this.max) { done(); return "busy"; }
+      this.running++;
+      return work().finally(() => { this.running--; done(); });
+    })();
+    exec.catch(() => {});   // a call answered "timeout" may still fail later: nobody waits for it any more
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<"timeout">((r) => { timer = setTimeout(() => r("timeout"), this.timeoutMs); });
-    try { return await Promise.race([job, late]); } finally { clearTimeout(timer); }
+    try { return await Promise.race([exec, late]); } finally { clearTimeout(timer); }
   }
 }
 
