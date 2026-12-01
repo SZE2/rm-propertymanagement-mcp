@@ -7,6 +7,8 @@ On 2026-10-19 the public git history was reset to start at 0.10.0-beta. The entr
 
 ## [Unreleased]
 
+## [0.21.0-beta] - 2026-12-01
+
 The whole project is now TypeScript on Node: the local server, setup, the health check and the hosted server run one engine. Python is no longer needed (or used) anywhere. The last Python version is release `v0.11.0-beta`.
 
 - **Breaking (local users):** the server apps start is now `node <folder>/web/src/stdio.ts` instead of `python <folder>/server.py`. After `git pull`: `npm ci --omit=dev --prefix web` (once, and after each update), `node web/src/setup.ts --skip-creds` (keeps `.env`, `local/` and `spec/`), then register again: `--merge-desktop-config` replaces the Claude Desktop entry; Codex and Hermes users re-add it with the command setup prints. Requires Node 26 or newer.
@@ -130,7 +132,8 @@ First public release. Unofficial, read-only, beta.
 
 Before this release the project went through internal development iterations (labelled v1 to v10 in private notes). They were never published and are not part of the public version history.
 
-[Unreleased]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.20.0-beta...HEAD
+[Unreleased]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.21.0-beta...HEAD
+[0.21.0-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.20.0-beta...v0.21.0-beta
 [0.20.0-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.11.0-beta...v0.20.0-beta
 [0.11.0-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.10.0-beta...v0.11.0-beta
 [0.10.0-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/releases/tag/v0.10.0-beta
