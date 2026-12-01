@@ -20,7 +20,7 @@ To inspect missing dates, keep other supported server filters to narrow the scop
 `report_pdf(report, properties, parameters)` saves the built-in report as a PDF in `out/`, one file per property (all properties = one portfolio PDF), in parallel. Try: "PDF rent roll for Oak Court, Elm Park and Birch Lane". Read-only; if a report cannot render a PDF the reply says so and `run_report` gives the data instead.
 
 ## Files, locations
-- `find_attachments(source, ids, ...)` lists files stored in Rent Manager (lease and lease-renewal PDFs, tenant/unit/owner/vendor/service-issue history files, property files, custom-field attachments), one row per file with a `file_ref`; `download_file(file_ref, mode)` gets one (text-like files come back as text, PDFs and other files are saved to `out/files/` for you to open, or `mode='link'` returns the signed link). Files contain tenant data. Downloaded files and old results in `out/` are deleted after 14 days (`RM_OUT_KEEP_DAYS`, 0 = never).
+- `find_attachments(source, ids, ...)` lists files stored in Rent Manager (lease and lease-renewal PDFs, tenant/unit/owner/vendor/service-issue history files, property files, custom-field attachments), one row per file with a `file_ref`; `download_file(file_ref, mode)` gets one (text-like files come back as text, PDFs and other files are saved to `out/files/` for you to open, `embed=true` hands a PDF to the assistant, which reads it itself, or `mode='link'` returns the signed link). Files contain tenant data. Downloaded files and old results in `out/` are deleted after 14 days (`RM_OUT_KEEP_DAYS` in `.env`, 0 = never).
 - `locations()` lists the locations (separate databases; IDs repeat). Every tool accepts `location='<name or id>'`.
 
 ## Skills (guides served over MCP)
@@ -36,7 +36,7 @@ The server also serves step-by-step guides for common Rent Manager workflows as 
   ---
   ```
   `<name>` is lowercase letters, digits and single hyphens (at most 64) and equals the folder name; the description is 1-1024 characters. Changes show on the next request; invalid skills are skipped with a note on stderr.
-- `RM_MCP_SKILLS=0` turns skills off (no `resources` capability, no extension, no guide list in the instructions).
+- `RM_MCP_SKILLS=0` (a line in `.env`) turns skills off (no `resources` capability, no extension, no guide list in the instructions).
 
 ## MCP protocol versions
 The server speaks both kinds of MCP clients over stdio:
@@ -48,17 +48,17 @@ The server speaks both kinds of MCP clients over stdio:
 ## Maintenance
 | Command | When |
 |---|---|
-| `PY doctor.py` | something seems wrong: checks login, privileges (X-Checked-Privileges), rate limit, index age, recipes |
-| `PY spec_pull.py && PY spec_index.py --verify` | after a Rent Manager upgrade or privilege change |
-| `PY setup.py --aliases` | properties added/renamed (keeps your nicknames) |
-| `PY tests/test_mcp.py` | end-to-end MCP test with latency per tool |
-| `PY tests/test_recipes.py [--portfolio]` | live test of every recipe |
-
-Debug a single tool without Claude: `PY server.py --call run_recipe '{"name":"vacant_units","params":{"property":"Oak Court"}}'`
+| `node web/src/doctor.ts` | something seems wrong: checks login, privileges (X-Checked-Privileges), rate limit, index age, recipes |
+| `node web/src/setup.ts --refresh` | after a Rent Manager upgrade (downloads the API structure again) |
+| `node web/src/setup.ts --index` | after a privilege change (rebuilds the index + access check) |
+| `node web/src/setup.ts --aliases` | properties added/renamed (keeps your nicknames) |
+| `node web/src/setup.ts --charge-types --force` | charge types added/renamed (rewrites `local/charge_types.json`) |
+| `npm ci --omit=dev --prefix web` | after each update (server packages) |
+| `web/gate.sh` | developer checks: type check, offline tests against a fake Rent Manager, privacy scan (needs `npm ci --prefix web`) |
 
 ## Files
-`server.py` MCP server and tools - `mcp_skills.py` + `skills/` guides served as skills - `concepts.json` 'where is the data' pointers (rent, deposit, vacancy...) + `local/charge_types.json` rent/subsidy charge types (written by setup/doctor, editable) - `rm.py` GET-only API client + throttle - `spec_pull.py` / `spec_index.py` API structure + search index - `recipes/*.json` shortcuts - `setup.py`, `doctor.py` - `tests/`, `tools/` (issue drafting, public-tree builder).
+`web/src/stdio.ts` the local MCP server - `web/src/engine/` tools, recipes and the skills extension (`server.ts`) + `skills/` guides served as skills - `concepts.json` 'where is the data' pointers (rent, deposit, vacancy...) + `local/charge_types.json` rent/subsidy charge types (written by setup/doctor, editable) - `web/src/rm.ts` GET-only API client + throttle - `web/src/spec_build.ts` API structure + search index - `recipes/*.json` shortcuts - `web/src/setup.ts`, `web/src/doctor.ts` - `web/src/main.ts` the hosted web server - `web/test/` tests - `web/src/make_issue.ts` issue drafting - `web/src/hygiene.ts` privacy scan + public-tree builder.
 Recipe format: `name, description, keywords, heavy, params{name: {type: date|int|number|bool|str|property|tenant, default, description}}, request: {report, parameters} | {query: {resource, filters[], fields, embeds, orderby}} | {bundle: [{recipe, params}]}, post: {where, rename, group_by, sum, sort, top, columns, running}`. Placeholders `{param}`; a filter/parameter whose placeholder is empty is dropped.
 
 ## Limits
-500 API requests/minute (the server throttles at 7/s). Reports across a large portfolio can take 20-40 s; give a property for speed. Report IDs in recipes are standard Rent Manager IDs; `doctor.py` flags any recipe that does not match your install.
+500 API requests/minute (the server throttles at 7/s). Reports across a large portfolio can take 20-40 s; give a property for speed. Report IDs in recipes are standard Rent Manager IDs; `node web/src/doctor.ts` flags any recipe that does not match your install.

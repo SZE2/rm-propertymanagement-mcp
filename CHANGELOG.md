@@ -7,6 +7,17 @@ On 2026-10-19 the public git history was reset to start at 0.10.0-beta. The entr
 
 ## [Unreleased]
 
+The whole project is now TypeScript on Node: the local server, setup, the health check and the hosted server run one engine. Python is no longer needed (or used) anywhere. The last Python version is release `v0.11.0-beta`.
+
+- **Breaking (local users):** the server apps start is now `node <folder>/web/src/stdio.ts` instead of `python <folder>/server.py`. After `git pull`: `npm ci --omit=dev --prefix web` (once, and after each update), `node web/src/setup.ts --skip-creds` (keeps `.env`, `local/` and `spec/`), then register again: `--merge-desktop-config` replaces the Claude Desktop entry; Codex and Hermes users re-add it with the command setup prints. Requires Node 26 or newer.
+- Changed: `setup.py`, `doctor.py`, `spec_pull.py` / `spec_index.py`, `tools/make_issue.py` and `tools/make_public_tree.py` are now `node web/src/setup.ts` (new `--refresh` re-downloads the API structure), `node web/src/doctor.ts`, `web/src/spec_build.ts` (inside setup), `node web/src/make_issue.ts` and `node web/src/hygiene.ts [--public-tree]`. Same steps, options and answers; checked against the Python versions before they were removed (same tool answers on real reads, byte-identical search index, same privacy findings).
+- Changed: re-entering credentials keeps the other lines of `.env`; every setting (`RM_MASK_PII`, `RM_MCP_LOG`, `RM_OUT`, `RM_MCP_SKILLS`...) now also works as a line in `.env`.
+- Changed (hosted): one process with one engine context per signed-in user instead of a Python process per user; at most `RM_WEB_MAX_CALLS` (6) calls at once, one at a time per user; a call that never ends can no longer lock its user out. The server now names itself `rentmanager-readonly` with the release version.
+- Fixed: `report_pdf` with an ended Rent Manager session now renews it and retries (it reported a failed PDF instead).
+- Removed: PDF text extraction in `download_file` (it needed an optional Python PDF library); `embed=true` hands the PDF to the assistant.
+- Privacy scan: findings name the file, line and rule, never the private term; every API host in a file is checked, not just the first.
+- Not yet tested on Windows or macOS (Linux only so far).
+
 ## [0.20.0-beta] - 2026-11-30
 
 This release moves the project onto the new official MCP SDK (TypeScript, protocol 2026-07-28), bringing it up to date with what Claude and ChatGPT now support. It is the first release with interactive features: answers can arrive as live table and chart cards in the chat instead of plain text. It also includes every improvement made to `main` since 0.10.0-beta (summary at the end). The local server works as before; Python stays its only requirement there.

@@ -5,7 +5,7 @@ Ask your AI assistant questions about your **Rent Manager** data and get live an
 > "Who is behind on rent at Oak Court?" - "Which units are vacant?" - "Make a PDF rent roll for these three properties." - "Find the lease PDF for unit 204 and check the rent."
 
 It runs in one of two ways, and it can only **read**, never change anything:
-- **On your own computer** (this guide): Claude Desktop, Cowork, Claude Code, ChatGPT desktop, Codex, Hermes. Needs Python.
+- **On your own computer** (this guide): Claude Desktop, Cowork, Claude Code, ChatGPT desktop, Codex, Hermes. Needs Node.js.
 - **As a hosted web server** (new in 0.20.0-beta): claude.ai, the Claude phone app, ChatGPT and Claude Code connect by URL, and every person signs in with their own Rent Manager login. Someone runs the server once: [docs/HOSTING.md](docs/HOSTING.md).
 
 > **Beta, unofficial.** Not made, endorsed or supported by Rent Manager. Answers can be wrong: check important numbers in Rent Manager. Known limits: [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
@@ -26,7 +26,8 @@ More detail on what works and what is untested: [docs/WHERE-IT-WORKS.md](docs/WH
 - **Rent Manager API access.** It is not on by default and may cost extra. Ask Rent Manager support (apisupport@rentmanager.com).
 - **A separate Rent Manager user** with API access and **View-only** privileges (Properties, Units, Customers, Leases, Charges, Payments, Owners, Reports, accounting reads). Never use an admin or your own login. Rent Manager's guide: "API Enabled User Account Setup".
 - Your **company code**: the `<company>` in `https://<company>.api.rentmanager.com`.
-- **Python 3.9+** on your computer. (`git` is optional: you can download a ZIP instead.)
+- **Node 26 or newer** on your computer ([nodejs.org](https://nodejs.org); Windows `winget install --id OpenJS.NodeJS.LTS`, macOS `brew install node`). `git` is optional: you can download a ZIP instead.
+- Looking for the older Python version? It is release `v0.11.0-beta` (no longer updated).
 
 ## 3. Get the code
 Either let your AI do it (see the prompts below) or do it yourself:
@@ -41,11 +42,9 @@ No git? On this page click **Code > Download ZIP** and unzip it. A ZIP has no up
 Open PowerShell (Windows) or Terminal (macOS) **in the folder** and run:
 
 ```
-py -3 setup.py        # Windows
-python3 setup.py      # macOS / Linux
+npm ci --omit=dev --prefix web     # once, and again after each update
+node web/src/setup.ts
 ```
-
-(Below, **PY** means `py -3` on Windows and `python3` on macOS/Linux. On Windows never type bare `python3`: it is often a Microsoft Store stub that does nothing.)
 
 It asks for your company code, username and password (hidden), tests the login, downloads the structure of the Rent Manager API (about 10 minutes the first time; if it stops, run it again and it continues), builds a search index and a list of your properties, then runs a health check. **Never type your password into a chat.** Setup registers nothing in your AI apps by itself.
 
@@ -57,15 +56,15 @@ Open this folder in Claude (Claude Desktop: the **Cowork** or **Code** tab, choo
 > **Follow CLAUDE.md to set this up for me.**
 
 Claude checks your setup, runs the health check, and walks you through connecting. Or do it yourself:
-- **Claude Desktop / Cowork:** `PY setup.py --merge-desktop-config` (shows the change, asks y/n, backs up your config), then fully quit and reopen the app.
-- **Claude Code:** `claude mcp add rentmanager -- "<python>" "<folder>/server.py"` (`PY setup.py --print-config` prints the exact command).
+- **Claude Desktop / Cowork:** `node web/src/setup.ts --merge-desktop-config` (shows the change, asks y/n, backs up your config), then fully quit and reopen the app.
+- **Claude Code:** `claude mcp add rentmanager -- "<node>" "<folder>/web/src/stdio.ts"` (`node web/src/setup.ts --print-config` prints the exact command).
 
 ### Path B: ChatGPT and Codex (OpenAI)
 Open this folder in Codex (or tell your assistant) and say:
 
 > **Read AGENTS.md and docs/CHATGPT.md, and set this up for me.**
 
-Or do it yourself: `PY setup.py --print-chatgpt-config` prints the exact settings for your computer. Then follow [docs/CHATGPT.md](docs/CHATGPT.md): ChatGPT desktop (Settings > MCP servers), the Codex command, or the web tunnel.
+Or do it yourself: `node web/src/setup.ts --print-chatgpt-config` prints the exact settings for your computer. Then follow [docs/CHATGPT.md](docs/CHATGPT.md): ChatGPT desktop (Settings > MCP servers), the Codex command, or the web tunnel.
 
 ## 6. Try it
 Start a **new chat** with the connection on and ask, using a property from your own list (`local/aliases.json`):
@@ -74,6 +73,9 @@ Start a **new chat** with the connection on and ask, using a property from your 
 3. "Make a PDF rent roll for {property}."
 
 If a tool does not appear, the app was not fully restarted. In manual permission mode the app asks before every tool call; switch to Auto, or allow the `rentmanager` tools.
+
+## Upgrading from the Python version
+If this folder used to run `server.py`: `git pull`, then `npm ci --omit=dev --prefix web` and `node web/src/setup.ts --skip-creds` (keeps your login, property list and downloaded structure). Then connect your AI again (section 5): the old entry that runs `python ... server.py` no longer works. `--merge-desktop-config` replaces it for Claude Desktop; for Codex and Hermes, re-add it with the command setup prints.
 
 ## Safe by design
 - **Read-only.** Only GET requests to Rent Manager (plus the login). No tool changes anything.
