@@ -14,7 +14,7 @@ import { table } from "./deliver.ts";
 
 export type Prop = { id: Cell; name: string; short: string; active?: Cell;   // active: raw (Python checks `is False` in one place, truthiness in others)
   aliases: string[]; billing: string[]; address: string; owners: string[] };
-export const PROPS_TTL_S = 15 * 60, UNITS_TTL_S = 4 * 3600, CONFIDENT = 60;
+export const PROPS_TTL_S = 15 * 60, UNITS_TTL_S = 4 * 3600, CONFIDENT = 60, ALIASES_MAX_AGE_MS = 7 * 86400_000;
 const str = (v: Cell | undefined) => (v === null || v === undefined || v === "" ? "" : pyStr(v));
 /** p.get('active', True) as a truth value (lists, counts, the INACTIVE mark). */
 const isActive = (p: Prop) => p.active === undefined || truthy(p.active);
@@ -63,11 +63,13 @@ const fromFile = (x: Cell): Prop => {
 export async function properties(ctx: Ctx, live = false): Promise<Prop[]> {
   if (live) return liveProperties(ctx);
   if (ctx.location) return cachedLive(ctx, ctx.location);   // another location = another database: never the default-location file
-  let props: Cell[] | null = null;
-  try { const d = parseJson(readFileSync(aliasesFile(ctx), "utf8")); props = d instanceof Map ? (d.get("properties") as Cell[]) ?? null : null; } catch { /* no file */ }
+  let props: Cell[] | null = null, generated = "";
+  try { const d = parseJson(readFileSync(aliasesFile(ctx), "utf8")); if (d instanceof Map) { props = (d.get("properties") as Cell[]) ?? null; generated = str(d.get("generated")); } } catch { /* no file */ }
   if (props && props.length) {
-    const current = props.every((p) => p instanceof Map && p.has("billing") && p.has("address") && p.has("owners"));
-    if (!current && !ctx.cache.aliasesRebuilt) {   // a file from before the index had billing/address/owners: rebuild once, keep nicknames
+    const current = props.every((p) => p instanceof Map && p.has("billing") && p.has("address") && p.has("owners"))
+      && ctx.now().getTime() - Date.parse(generated) < ALIASES_MAX_AGE_MS;   // no date counts as old
+    // older than a week, or from before billing/address/owners: rebuild once per process from the live list, keep nicknames
+    if (!current && !ctx.cache.aliasesRebuilt) {
       ctx.cache.aliasesRebuilt = true;
       try { await writeAliasesStub(ctx); props = ((parseJson(readFileSync(aliasesFile(ctx), "utf8")) as Dict).get("properties") as Cell[]) || props; } catch { /* keep the old index */ }
     }
