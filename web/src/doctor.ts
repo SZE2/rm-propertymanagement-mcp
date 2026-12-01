@@ -6,7 +6,9 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { CMD, loadEnv, localClient, localCtx, rootFromArgs } from "./local.ts";
+import type { GetOpts } from "./rm.ts";
 import { index } from "./engine/spec.ts";
+import { writeChargeTypes } from "./engine/charges.ts";
 import { loadRecipes } from "./engine/recipes.ts";
 import { reportBy } from "./engine/reports.ts";
 import { findResource, validate } from "./engine/resource.ts";
@@ -21,6 +23,8 @@ export async function doctor(root: string, out: (s: string) => void = console.lo
   const line = (ok: boolean | null, msg: string) => { out(`[${ok === true ? "OK " : ok === null ? "WARN" : "FAIL"}] ${msg}`); if (ok === false) fails++; };
   const finish = () => { out(`\n${fails ? `${fails} FAIL line(s). Stop and fix those first (WARN lines do not block, but read them).` : "All good."}`); return fails ? 1 : 0; };
   line(Number(process.versions.node.split(".")[0]) >= 26, `Node ${process.versions.node}`);
+  try { import.meta.resolve("@modelcontextprotocol/server"); line(true, "server packages installed"); }
+  catch { line(false, "server packages missing: in this folder run  npm ci --omit=dev --prefix web  (once, and after each update)"); }
   const env = loadEnv(root), keys = ["RM_COMPANY", "RM_USERNAME", "RM_PASSWORD"].filter((k) => env[k]);
   line(keys.length === 3, `.env has ${keys.join(", ") || "nothing"}${keys.length === 3 ? "" : ` (run ${CMD.setup})`}`);
   if (keys.length < 3) return finish();
@@ -29,14 +33,15 @@ export async function doctor(root: string, out: (s: string) => void = console.lo
   try { const t0 = Date.now(); token = await session.token(true); line(true, `login OK (${((Date.now() - t0) / 1000).toFixed(1)}s)`); }
   catch (e) { const w = why(e); line(false, `login failed: ${w}${isCert(w) ? CERT_HINT : ""}`); return finish(); }
   const loc = env.RM_LOCATION || "";
-  const L = await rm.get("/Current/Locations", token, { text: true });
+  const g = async (p: string, o: GetOpts) => { try { return await rm.get(p, token, o); } catch (e) { return { status: why(e), headers: new Headers(), body: "" }; } };   // an error is a FAIL line, not a crash
+  const L = await g("/Current/Locations", { text: true });
   let n: unknown = L.status; try { const d = JSON.parse(L.body as string); if (Array.isArray(d)) n = d.length; } catch { /* keep the status */ }
   line(L.status === 200, `locations visible to this user: ${n}; using ${loc ? `LocationID ${loc}` : "the user's default location"}`);
   out("Privileges checked by Rent Manager for key reads (X-Checked-Privileges):");
   const ACCOUNTING = "/GLAccounts";   // cheap accounting read (General ledger accounts: View); any non-200 is a WARN, never a FAIL
   let last: Headers | null = null;
   for (const p of ["/Properties", "/Units", "/Tenants", "/Leases", "/Charges", "/Payments", "/Owners", "/Reports", ACCOUNTING]) {
-    const r = await rm.get(p, token, { params: { pageSize: 1 }, location: loc || undefined, text: true, checkedPrivileges: true });
+    const r = await g(p, { params: { pageSize: 1 }, location: loc || undefined, text: true, checkedPrivileges: true });
     last = r.headers;
     const ok = r.status === 200 ? true : r.status === 204 || p === ACCOUNTING ? null : false;
     line(ok, `${p.padEnd(12)} HTTP ${r.status}  total=${r.headers.get("x-total-results") ?? "?"}  privileges: ${(r.headers.get("x-checked-privileges") ?? "-").slice(0, 150)}${r.status === 200 ? "" :
@@ -60,7 +65,10 @@ export async function doctor(root: string, out: (s: string) => void = console.lo
     line(Object.keys(st).length ? true : null, `resource access at index time: ${Object.keys(st).length ? JSON.stringify(st) : `not verified (run ${CMD.setup} --index)`}${v ? `; API version now ${v}` : ""}`);
   }
   const ct = path.join(root, "local", "charge_types.json");   // rent / subsidy charge-type families
-  if (!existsSync(ct)) line(null, `local/charge_types.json missing; name patterns are used (create it: ${CMD.setup} --charge-types)`);
+  if (!existsSync(ct)) {
+    try { line(true, `local/charge_types.json created: ${await writeChargeTypes(ctx)} rent/subsidy charge types (edit it if your names differ)`); }
+    catch (e) { line(null, `local/charge_types.json missing and could not be created (${(e as Error).message}); name patterns are used`); }
+  }
   else {
     try {
       const d = JSON.parse(readFileSync(ct, "utf8"));
