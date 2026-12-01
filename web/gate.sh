@@ -14,6 +14,8 @@ python3 tests/test_issue_tools.py > /dev/null 2>&1 || { echo "issue tool tests f
 echo "== hygiene (every tracked file)"
 git checkout-index -a --prefix="$TMP/tree/"
 python3 tests/test_hygiene.py --root "$TMP/tree" 2>&1 | tail -1
+echo "== privacy scan (TS; names file, line and rule, never the private term)"
+node web/src/hygiene.ts --root "$TMP/tree"
 if [ "${1:-}" != "" ]; then
   echo "== image contents ($1)"
   docker run --rm --entrypoint sh "$1" -c 'cd /app && find . -path ./web/node_modules -prune -o -print' > "$TMP/files.txt"
