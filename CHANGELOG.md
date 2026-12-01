@@ -7,6 +7,8 @@ On 2026-10-19 the public git history was reset to start at 0.10.0-beta. The entr
 
 ## [Unreleased]
 
+- Changed (hosted): each user's property list is kept 7 days instead of 15 minutes (one Rent Manager read per user per week instead of one per busy 15 minutes). A property added or renamed in Rent Manager can take up to that long to be found by name; its ID always works.
+
 ## [0.21.0-beta] - 2026-12-01
 
 The whole project is now TypeScript on Node: the local server, setup, the health check and the hosted server run one engine. Python is no longer needed (or used) anywhere. The last Python version is release `v0.11.0-beta`.

@@ -49,8 +49,8 @@ The server speaks both kinds of MCP clients over stdio:
 How `resolve` and the `property` argument of every tool turn what you typed ("Oak Court", "the tower", an owner LLC, a street address) into a Rent Manager PropertyID.
 - **On your own computer.** Setup reads every property once (`GET /Properties`: name, short name, active, billing names, address, current owners) and writes `local/aliases.json`. Add your own nicknames to each property's `aliases` list. The file is used from then on, so a lookup costs no Rent Manager call.
 - **It updates itself weekly.** When the file is more than 7 days old, the first lookup reads `/Properties` again and rewrites it, keeping your nicknames (at most once per server start; if Rent Manager cannot be reached the old list is used). A property added or renamed today: `node web/src/setup.ts --aliases`. Delete the file to always use the live list instead.
-- **Another location** (`location=`) is another database: its list is always read live and kept 15 minutes.
-- **Hosted server.** There is no file: the list is read from Rent Manager only when a tool needs to look up a property, and kept for 15 minutes per signed-in user. Nothing polls in the background.
+- **Another location** (`location=`) is another database: its list is read live and kept 7 days.
+- **Hosted server.** There is no file: the list is read from Rent Manager only when a tool needs to look up a property, and kept for 7 days per signed-in user (until they sign out or the server restarts). Nothing polls in the background. A property added or renamed in Rent Manager can take up to that long to be found by name; its ID always works.
 - **Unit addresses** (a unit's own street address, tried when no property name matches well) are read live when needed and kept 4 hours.
 - **Not updated by themselves:** `local/charge_types.json` (which charge types count as rent or subsidy; written once by setup or the doctor, yours to edit; `--charge-types --force` rewrites it) and the downloaded API structure (`spec/`; `--refresh` after a Rent Manager upgrade).
 

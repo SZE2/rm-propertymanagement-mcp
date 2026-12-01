@@ -1,7 +1,7 @@
 // Finding a property from what the user typed: the property index (names, short names, nicknames, owner LLCs, addresses, owners)
 // and the unit address directory, scoring, resolve_property_ids and the resolve tool. Ported from server.py (properties,
 // _live_properties, unit addresses, _norm/_norm_addr/_score/_addr_score, match_detail, resolve_property_ids, t_resolve).
-// Caches live on the user's ctx (15 minutes for the property list, 4 hours for unit addresses), never shared.
+// Caches live on the user's ctx (7 days for the property list, 4 hours for unit addresses), never shared.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CMD, type Ctx } from "./context.ts";
@@ -14,7 +14,7 @@ import { table } from "./deliver.ts";
 
 export type Prop = { id: Cell; name: string; short: string; active?: Cell;   // active: raw (Python checks `is False` in one place, truthiness in others)
   aliases: string[]; billing: string[]; address: string; owners: string[] };
-export const PROPS_TTL_S = 15 * 60, UNITS_TTL_S = 4 * 3600, CONFIDENT = 60, ALIASES_MAX_AGE_MS = 7 * 86400_000;
+export const PROPS_TTL_S = 7 * 86400, UNITS_TTL_S = 4 * 3600, CONFIDENT = 60, ALIASES_MAX_AGE_MS = PROPS_TTL_S * 1000;   // property list: a week (owner decision; was 15 minutes)
 const str = (v: Cell | undefined) => (v === null || v === undefined || v === "" ? "" : pyStr(v));
 /** p.get('active', True) as a truth value (lists, counts, the INACTIVE mark). */
 const isActive = (p: Prop) => p.active === undefined || truthy(p.active);
@@ -59,7 +59,7 @@ const fromFile = (x: Cell): Prop => {
     aliases: list("aliases"), billing: list("billing"), address: str(m.get("address")), owners: list("owners") };
 };
 
-/** The property index: local/aliases.json (the user's nicknames) else the live list (cached 15 minutes per location). */
+/** The property index: local/aliases.json (the user's nicknames) else the live list (cached 7 days per location). */
 export async function properties(ctx: Ctx, live = false): Promise<Prop[]> {
   if (live) return liveProperties(ctx);
   if (ctx.location) return cachedLive(ctx, ctx.location);   // another location = another database: never the default-location file
