@@ -11,12 +11,8 @@ echo "== engine settings come from the user context only (process.env holds depl
 echo "== web tests";         node --test test/*.test.ts > "$TMP/web.log" 2>&1 || { tail -40 "$TMP/web.log"; exit 1; }
 grep -E "^ℹ (pass|fail|skipped)" "$TMP/web.log"
 cd "$ROOT"
-echo "== python unit tests"; python3 -m unittest discover -s tests -p "test_unit*.py" 2>&1 | tail -1
-python3 tests/test_issue_tools.py > /dev/null 2>&1 || { echo "issue tool tests failed"; exit 1; }
-echo "== hygiene (every tracked file)"
+echo "== privacy scan of every tracked file (names file, line and rule, never the private term)"
 git checkout-index -a --prefix="$TMP/tree/"
-python3 tests/test_hygiene.py --root "$TMP/tree" 2>&1 | tail -1
-echo "== privacy scan (TS; names file, line and rule, never the private term)"
 node web/src/hygiene.ts --root "$TMP/tree"
 if [ "${1:-}" != "" ]; then
   echo "== image contents ($1)"

@@ -1,16 +1,10 @@
-// `enum_values`, ported from the Python engine (server.py t_enum_values): same text for every enum the API structure holds.
-// Unknown names (the engine answers with difflib suggestions) and enums without downloaded values return null, so the
-// Python worker answers those exactly as before.
+// `enum_values`: an enum's values from the API structure (offline); unknown names get close suggestions.
 import path from "node:path";
 import { existsSync } from "node:fs";
 import { index, readJson } from "../engine/spec.ts";
 import { NotRun, ToolError } from "../engine/errors.ts";
 import { suggest } from "../engine/fuzzy.ts";
 
-/** The bridge-era wrapper: null (left to the engine) for every error. */
-export function enumValuesText(specDir: string, name: string): string | null {
-  try { return enumValues(specDir, name); } catch (e) { if (e instanceof ToolError) return null; throw e; }
-}
 
 /** The enum_values tool. A name with anything but letters, digits and _ is never a file path: it is simply unknown. */
 export function enumValues(specDir: string, name0: unknown): string {

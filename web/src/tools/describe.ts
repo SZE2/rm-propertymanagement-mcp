@@ -1,6 +1,4 @@
-// `describe_model`, ported from the Python engine (server.py t_describe_model + find_resource, spec_index.model_info,
-// model_notes, bad_filter): same text. Inputs the engine answers with an error or difflib suggestions return null, so the
-// Python worker answers those exactly as before.
+// `describe_model`: one model's fields, filters, embeds and notes from the API structure (offline).
 import { index, concepts as loadConcepts, modelInfo, modelNotes } from "../engine/spec.ts";
 import { findResource } from "../engine/resource.ts";
 import { ToolError } from "../engine/errors.ts";
@@ -13,12 +11,6 @@ function findRes(specDir: string, p: string) {
 const byDotsThenName = (a: string, b: string) => (a.split(".").length - b.split(".").length) || (a < b ? -1 : a > b ? 1 : 0);
 const ellipsis = (n: number, cap: number) => (n > cap ? " ..." : "");
 
-/** The bridge-era wrapper: null (left to the engine) for extra arguments and every error. */
-export function describeModelText(specDir: string, args: Record<string, unknown>): string | null {
-  if (Object.keys(args).some((k) => !["model", "section", "contains"].includes(k))) return null;
-  if (typeof args.model !== "string" || !args.model.trim()) return null;
-  try { return describeModel(specDir, args.model, args.section, args.contains); } catch (e) { if (e instanceof ToolError) return null; throw e; }
-}
 
 /** The describe_model tool (errors as the engine reports them). */
 export function describeModel(specDir: string, model: string, section: unknown = "summary", contains: unknown = "", limit = 150): string {

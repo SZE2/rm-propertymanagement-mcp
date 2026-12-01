@@ -1,6 +1,5 @@
-// `search_models`, ported from the Python engine (server.py t_search_models, concept_lines, suggestion_lines, recipe_search;
-// spec_index.py search, query_terms, tokens, _idf): same text. Offline: spec/index.json, concepts.json, recipes/, report_keywords.json.
-// Anything odd (no index, a non-integer limit) returns null so the Python worker answers exactly as before.
+// `search_models`: where the data for a question lives (resources, reports, recipes, concept notes), scored by token weight x IDF.
+// Offline: spec/index.json, concepts.json, recipes/, report_keywords.json.
 import { readdirSync } from "node:fs";
 import { index, readJson, modelInfo, conceptLines, suggestionLines, type Index } from "../engine/spec.ts";
 import { recipeSearch } from "../engine/recipes.ts";
@@ -124,14 +123,6 @@ export function searchSpec(specDir: string, query: string, kind: "resources" | "
   return search(index(specDir), path.join(specDir, ".."), query, kind, limit);
 }
 
-/** The bridge-era wrapper: null (left to the engine) for odd arguments and every error. */
-export function searchModelsText(specDir: string, args: Record<string, unknown>): string | null {
-  if (Object.keys(args).some((k) => !["query", "limit"].includes(k))) return null;
-  if (typeof args.query !== "string") return null;
-  const limit = args.limit === undefined ? 8 : args.limit;
-  if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0) return null;
-  try { return searchModels(specDir, args.query, limit); } catch { return null; }
-}
 
 /** The search_models tool. */
 export function searchModels(specDir: string, query: unknown, limit: unknown = 8): string {

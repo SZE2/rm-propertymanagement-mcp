@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Privacy scan (the publish gate) and the public-tree builder; ported from tests/test_hygiene.py and tools/make_public_tree.py.
+// Privacy scan (the publish gate) and the public-tree builder; the publish gate (web/gate.sh runs it).
 //   node web/src/hygiene.ts [--root DIR]                 scan: exit 1 when a public file holds private data
 //   node web/src/hygiene.ts --public-tree [--out DIR]    copy exactly the manifest's files into an empty folder, then scan it
 // Public files: git-tracked AND in tools/publish_manifest.txt (a git checkout), or every file (a folder without git). The
@@ -18,7 +18,7 @@ const COMMON = new Set(["between", "court", "place", "plaza", "tower", "towers",
 const HOLDER = "full" + "hand";   // license holder name: the one blocklist term allowed in LICENSE
 const SKIP_DIRS = new Set([".git", "__pycache__", "local", "out", "spec", ".claude", "dev-notes", "public-tree", "node_modules"]);
 const NEVER = new Set(["CLAUDE.local.md", ".env", ".token_cache.json"]);
-const SELF = new Set(["tests/test_hygiene.py", "web/src/hygiene.ts"]);   // they hold the money pattern itself
+const SELF = new Set(["web/src/hygiene.ts"]);   // it holds the money pattern itself
 
 /** Python fnmatch: * and ? cross '/', [seq] and [!seq] classes. */
 export function fnmatch(name: string, pat: string): boolean {
