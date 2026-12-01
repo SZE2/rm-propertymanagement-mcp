@@ -1,0 +1,12 @@
+[[[""], ""],
+[["IN,in,1;2;3"], "IN,in,(1,2,3)"],
+[["UnitID,in,1,2,3"], "UnitID,in,(1,2,3)"],
+[["UnitID,in,(1;2;3)"], "UnitID,in,(1,2,3)"],
+[["Name,in,(\"Smith, John\",Doe)"], "Name,in,(\"Smith, John\",Doe)"],
+[["Name,in,()"], ["ERR", "ToolError", "filter 'Name,in,' has an empty list. Give values: Name,in,(1,2,3) (an empty list matches nothing; skip the filter instead)."]],
+[["Name,in,"], ["ERR", "ToolError", "filter 'Name,in,' has an empty list. Give values: Name,in,(1,2,3) (an empty list matches nothing; skip the filter instead)."]],
+[["X,bt,2026-01-01;2026-02-01"], "X,bt,(2026-01-01,2026-02-01)"],
+[["X,bt,(1,2,3)"], ["ERR", "ToolError", "bt needs exactly two values: X,bt,(from,to)"]],
+[["A,eq,1;B,in,4;5"], "A,eq,1;B,in,(4,5)"],
+[["Name,ct,a,b"], "Name,ct,a,b"],
+[["X,bt,2026-01-01,2026-02-01T00:00:00;Y,eq,1"], "X,bt,(2026-01-01,2026-02-01T00:00:00);Y,eq,1"]]

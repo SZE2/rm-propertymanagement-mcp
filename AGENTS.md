@@ -9,6 +9,6 @@ This repo has two audiences. Pick yours:
 
 Always, for both:
 1. Read-only. Only GET requests to Rent Manager (plus the single login call). Never add anything that changes data.
-2. Never ask for, accept or repeat a password in chat. The user types it into the hidden prompt of `setup.py`.
+2. Never ask for, accept or repeat a password in chat. The user types it into the hidden prompt of `node web/src/setup.ts`.
 3. No real names, amounts, company codes or paths in anything you commit or file as an issue.
 4. Ask the user before editing anything outside this folder (such as the Claude Desktop config) and before filing a GitHub issue.

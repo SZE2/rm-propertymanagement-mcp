@@ -2,6 +2,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, statSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import type http from "node:http";
 import type { ChildProcess } from "node:child_process";
@@ -31,7 +32,8 @@ before(async () => {
     return json(200, []);
   });
   fake = f.fake;
-  srv = await startServer(f.url);
+  // a shared RM_OUT / RM_MCP_LOG in the server's own environment must never reach the users' engine (it would merge their files)
+  srv = await startServer(f.url, { RM_OUT: path.join(tmpdir(), "rm-shared-out-must-stay-empty"), RM_MCP_LOG: path.join(tmpdir(), "rm-shared-log-must-not-exist.jsonl") });
   at = { alice: await signIn(srv.url, "alice", users.alice.pw), bob: await signIn(srv.url, "bob", users.bob.pw) };
 });
 after(() => { srv?.proc.kill(); fake?.close(); });
@@ -70,9 +72,11 @@ test("files live only in the owner's private folder", () => {
   const aliceOut = files(path.join(a, "out")).filter((f) => /\.(csv|json)$/.test(f));
   assert.ok(aliceOut.length > 0, "alice has a saved result on disk");
   for (const f of aliceOut) assert.ok(!existsSync(path.join(b, "out", f)), `bob has no copy of ${f}`);
+  assert.ok(!existsSync(path.join(tmpdir(), "rm-shared-out-must-stay-empty")) && !existsSync(path.join(tmpdir(), "rm-shared-log-must-not-exist.jsonl")), "the server's RM_OUT / RM_MCP_LOG were not used");
+  assert.ok(existsSync(path.join(a, "local", "mcp_calls.jsonl")), "each user's call log is in their own folder");
 });
 
-test("one user's access token never reaches the other's worker or session", async () => {
+test("one user's access token never reaches the other's session", async () => {
   seen.length = 0;
   await callTool(srv.url, at.bob, "query", { resource: "Units", fields: "UnitID,Name", max_records: 5 });
   assert.ok(seen.length > 0 && seen.every((s) => s.user === "bob"), JSON.stringify(seen));

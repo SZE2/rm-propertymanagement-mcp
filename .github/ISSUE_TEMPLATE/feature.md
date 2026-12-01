@@ -13,8 +13,8 @@ This project is BETA and unofficial (not affiliated with Rent Manager). It is re
 (Plain words, with a made-up example question.)
 
 ## What you tried
-(Which tools or recipes you used and what was missing. A scrubbed excerpt from `python3 tools/make_issue.py` helps.)
+(Which tools or recipes you used and what was missing. A scrubbed excerpt from `node web/src/make_issue.ts` helps.)
 
-## `doctor.py` output (scrubbed)
+## `node web/src/doctor.ts` output (scrubbed)
 ```
 ```

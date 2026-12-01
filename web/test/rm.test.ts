@@ -91,3 +91,15 @@ test("real API structure (when present): the reads the engine uses are allowed, 
   for (const p of ["/Authentication/AuthorizeUser", "/Owners/1/GenerateNACHAFile", "/Applications/PrepareTenantImport", "/PurchaseOrders/GetNextPurchaseOrderNumber", "/LetterTemplates/MergeLetterTemplate"])
     assert.ok(!allow.test(p), p);
 });
+
+test("a network failure is retried once; text=true keeps the body as text; query encoded like the engine", async () => {
+  let calls = 0;
+  const flaky = new RmClient({ baseUrl: "http://127.0.0.1:9", allow: buildAllowlist(path.join(HERE, "fixtures/methods")), ratePerSec: 1000,
+    fetchImpl: (async () => { if (calls++ === 0) throw new TypeError("fetch failed"); return new Response('[{"Amount":1200.0}]'); }) as typeof fetch });
+  const r = await flaky.get("/Units", "t", { text: true });
+  assert.equal(calls, 2);
+  assert.equal(r.body, '[{"Amount":1200.0}]');
+  seen.length = 0; reply = () => [200, "[]"];
+  await rm.get("/Units", "t", { params: { filters: "Name,ct,a b~c*;x", fields: "", embeds: undefined, pageSize: 5 } });
+  assert.equal(seen[0].url, "/Units?filters=Name,ct,a+b~c%2A;x&pageSize=5");
+});

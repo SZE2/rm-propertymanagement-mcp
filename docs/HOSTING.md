@@ -8,23 +8,25 @@ Someone technical runs this once. Users only need the URL (step 6).
 
 ## What it is
 - `web/`: a Node.js server on the official TypeScript MCP SDK. It handles sign-in (OAuth), table cards, PDF download links and
-  feedback, and serves the MCP endpoint at `/mcp`.
-- The Python engine (`server.py`) answers the Rent Manager questions, one process per signed-in user.
-- One Docker image holds both (`Dockerfile`). It needs one small persistent volume at `/data` for the sign-in database.
+  feedback, serves the MCP endpoint at `/mcp`, and answers the Rent Manager questions with the same TypeScript engine the local
+  server uses: one process, one engine context per signed-in user.
+- One Docker image (`Dockerfile`, Node only). It needs one small persistent volume at `/data` for the sign-in database, and
+  enough memory: the image lets Node use 6 GB (written for an 8 GB container; lower `--max-old-space-size` and
+  `RM_WEB_MAX_CALLS` for a smaller one).
 
 ## 1. Requirements
 - A host that runs a Docker image with a persistent volume and HTTPS (tested on Railway; any similar host works).
 - Rent Manager API access for your company, as for the local setup ([CLAUDE.md](../CLAUDE.md#setup), Step 2).
-- Locally: Python 3.9+, Node.js 24+ (to run the checks), Docker optional.
+- Locally: Node 26 or newer (`npm ci --prefix web` for the checks), Docker optional.
 
 ## 2. Get the API structure (`spec/`)
 The image includes `spec/`, Rent Manager's API structure (no company data). Downloading it needs a login, so build it once on your
-own computer: `python3 setup.py` (about 10 minutes; see CLAUDE.md Step 3). `spec/` is git-ignored and never committed.
+own computer: `node web/src/setup.ts` (about 10 minutes; see CLAUDE.md Step 3). `spec/` is git-ignored and never committed.
 
 ## 3. Check before you deploy
-`bash web/gate.sh` runs the type check, the card build, the web tests, the Python tests and the privacy scan. With Docker,
+`bash web/gate.sh` runs the type check, the card build, the web tests and the privacy scan. With Docker,
 `bash web/gate.sh <image>` also lists the image and fails if `.env`, `.token_cache.json`, `local/` or `out/` got in.
-The `.dockerignore` is an allowlist, so only the engine, recipes, skills, `spec/` and `web/src` enter the image.
+The `.dockerignore` is an allowlist, so only `web/src`, recipes, skills, `concepts.json`, `report_keywords.json` and `spec/` enter the image.
 
 ## 4. Settings (environment variables)
 Set these as **secrets** in your host. Never put them in the repo or the image.
@@ -38,6 +40,8 @@ Set these as **secrets** in your host. Never put them in the repo or the image.
 | `RM_COMPANY` | no | Pre-fills the company code on the sign-in page. |
 | `RM_WEB_ADMIN_TOKEN` | no | 32+ random characters. Turns on `/admin/feedback` (send `Authorization: Bearer <token>`). Without it that page does not exist. |
 | `RM_WEB_GUIDES` | no | Folder of company guides (default `/data/guides`). See WEB.md, "Company guides". |
+| `RM_WEB_MAX_CALLS` | no | Tool calls running at once (default 6; each user's calls run one at a time). Lower it on a small container. |
+| `RM_WEB_CALL_TIMEOUT_MS` | no | After this many milliseconds a call answers "did not answer" (default 300000). |
 
 The image already sets `PORT=8080`, `RM_WEB_STATE=/data/state` and `RM_WEB_TRUST_PROXY=1` (behind the host's HTTPS proxy).
 Health check: `GET /health`.

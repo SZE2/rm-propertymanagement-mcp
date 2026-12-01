@@ -63,7 +63,7 @@ body{font-family:system-ui,sans-serif;max-width:28rem;margin:2.5rem auto;padding
 @media (prefers-color-scheme:dark){body{color:#eee;background:#161616}input{background:#222;color:#eee;border-color:#555}}
 label{display:block;margin-top:1rem;font-weight:600}input{width:100%;box-sizing:border-box;padding:.6rem;font-size:1rem;border:1px solid #888;border-radius:6px}
 button{margin-top:1.5rem;padding:.7rem 1.2rem;font-size:1rem;border-radius:6px;border:0;background:#1f5fbf;color:#fff;cursor:pointer}
-button:focus-visible,input:focus-visible{outline:3px solid #f5a623;outline-offset:2px}.note{font-size:.9rem;opacity:.85}.err{color:#b00020;font-weight:600}
+button:focus-visible,input:focus-visible{outline:3px solid #f5a623;outline-offset:2px}.note{font-size:.9rem;opacity:.85}.tip{font-size:.9rem;border-left:3px solid #f5a623;padding:.4rem .7rem}.err{color:#b00020;font-weight:600}
 @media (prefers-color-scheme:dark){.err{color:#ff8a8a}}
 </style></head><body><main>${body}</main></body></html>`, { status, headers: this.headers(csrf, cookiePath) });
   }
@@ -79,6 +79,8 @@ You will be sent back to <strong>${esc(returnHost)}</strong>.</p>
 <p class="note">This server is <strong>read-only</strong>: it can look at data, never change it. You will see only what your Rent Manager login may see.
 Your password is stored encrypted on this server so it can renew your Rent Manager session; it is never shown to the AI.
 Disconnecting the app deletes it.</p>
+<p class="tip"><strong>Safer:</strong> sign in with a separate Rent Manager user that has <strong>View-only</strong> rights and API access, not your everyday or admin login.
+Your Rent Manager administrator can create one (Rent Manager's guide: "API Enabled User Account Setup").</p>
 ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ""}
 <form method="post" action="/oauth/authorize" autocomplete="on">${hidden}<input type="hidden" name="csrf" value="${csrf}">
 <label for="c">Company code <span class="note">(the <em>company</em> in company.api.rentmanager.com)</span></label><input id="c" name="company" required autocomplete="organization" maxlength="63" pattern="[A-Za-z0-9-]+" value="${esc(company)}">

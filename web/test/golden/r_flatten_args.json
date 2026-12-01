@@ -1,0 +1,6 @@
+[[[{"name": "Rent Roll", "property": "Oak"}], {"name": "rent_roll", "params": {"property": "Oak"}}],
+[[{"name": "rent_roll", "params": "{\"property\": \"Oak\"}", "as_of": "2026-01-01"}], {"name": "rent_roll", "params": {"property": "Oak"}, "as_of": "2026-01-01"}],
+[[{"name": "delinquency", "params": {"params": {"min_owed": 5}}, "days_late_over": 30}], {"name": "delinquency", "params": {"min_owed": 5, "days_late_over": 30}}],
+[[{"name": "nope", "x": 1}], {"name": "nope", "x": 1}],
+[[{"name": "collections", "period": "last month", "show": 5}], {"name": "collections", "show": 5, "params": {"period": "last month"}}],
+[[{"name": "collections", "params": "{bad json"}], {"name": "collections", "params": "{bad json"}]]

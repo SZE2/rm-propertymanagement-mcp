@@ -1,0 +1,6 @@
+[[["StartDate,today;EndDate,month_end"],"StartDate,2026-03-31;EndDate,2026-03-31"],
+[["a,last_month_start;b,last_month_end;c,t12_start"],"a,2026-02-01;b,2026-02-28;c,2025-03-01"],
+[["x,TODAY-3"],"x,2026-03-28"],
+[[""],""],
+[["nothing here"],"nothing here"],
+[["year_start-month_start"],"2026-01-01-2026-03-01"]]

@@ -1,97 +1,28 @@
-// `describe_model`, ported from the Python engine (server.py t_describe_model + find_resource, spec_index.model_info,
-// model_notes, bad_filter): same text. Inputs the engine answers with an error or difflib suggestions return null, so the
-// Python worker answers those exactly as before.
-import { readFileSync } from "node:fs";
-import path from "node:path";
+// `describe_model`: one model's fields, filters, embeds and notes from the API structure (offline).
+import { index, concepts as loadConcepts, modelInfo, modelNotes } from "../engine/spec.ts";
+import { findResource } from "../engine/resource.ts";
+import { ToolError } from "../engine/errors.ts";
 
-type Sub = { model?: string; by_id?: boolean; all?: boolean; multi?: boolean; params?: string[] };
-type Res = { model?: string; list?: boolean; status?: number; subs?: Record<string, Sub> };
-type Index = { resources: Record<string, Res>; by_model: Record<string, string[]> };
-type Model = { model: string; fields: Record<string, string>; filters: string[]; embeds: string[] };
-type Concepts = { concepts?: { id: string; pointer: string; on_models?: string[] }[]; filter_quirks?: Record<string, string>;
-  bad_filters?: Record<string, string[]>; field_aliases?: Record<string, string> };
-
-const cache: { dir?: string; idx?: Index; concepts?: Concepts | null; models: Map<string, Model | null> } = { models: new Map() };
-function load(specDir: string) {
-  if (cache.dir !== specDir) {
-    cache.dir = specDir; cache.models.clear();
-    cache.idx = JSON.parse(readFileSync(path.join(specDir, "index.json"), "utf8"));
-    try { cache.concepts = JSON.parse(readFileSync(path.join(specDir, "..", "concepts.json"), "utf8")); } catch { cache.concepts = null; }   // missing notes would change the text: leave it to the engine
-  }
-  return { idx: cache.idx!, concepts: cache.concepts ?? null };
+/** find_resource with need_id=False; null where it raises. */
+function findRes(specDir: string, p: string) {
+  try { const r = findResource(specDir, p, false); return { ...r, idHint: r.id_hint }; }
+  catch (e) { if (e instanceof ToolError) return null; throw e; }
 }
-function modelInfo(specDir: string, model: string): Model | null {
-  const m = model.endsWith("Model") ? model : `${model}Model`;
-  if (!/^[A-Za-z0-9_]{1,120}$/.test(m)) return null;
-  if (!cache.models.has(m)) {
-    let d: { fields?: Record<string, string>; filters?: string[]; embeds?: { Name: string }[] } | null = null;
-    try { d = JSON.parse(readFileSync(path.join(specDir, "models", `${m}.json`), "utf8").replace(/^﻿/, "")); } catch { d = null; }
-    cache.models.set(m, d ? { model: m.slice(0, -5), fields: d.fields ?? {}, filters: d.filters ?? [], embeds: (d.embeds ?? []).map((e) => e.Name) } : null);
-  }
-  return cache.models.get(m)!;
-}
-
-/** The engine's find_resource happy path (need_id=False); null wherever the engine would raise. */
-function findResource(idx: Index, specDir: string, p: string) {
-  const parts = p.trim().replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
-  if (!parts.length) return null;
-  const lower = (o: Record<string, unknown>) => Object.fromEntries(Object.keys(o).map((k) => [k.toLowerCase(), k]));
-  let ctrl: string | undefined = lower(idx.resources)[parts[0].toLowerCase()];
-  if (!ctrl) {
-    const byModel = Object.fromEntries(Object.entries(idx.by_model).map(([k, v]) => [k.toLowerCase(), v[0]]));
-    ctrl = byModel[parts[0].toLowerCase()] ?? byModel[parts[0].toLowerCase().replace(/s+$/, "")];
-  }
-  if (!ctrl) return null;
-  const r = idx.resources[ctrl];
-  const out: { ctrl: string; id: string | null; sub: string | null; model?: string; path: string; idHint?: string } = { ctrl, id: null, sub: null, model: r.model, path: "" };
-  let rest = parts.slice(1);
-  if (rest.length && /^\d+$/.test(rest[0])) { out.id = rest[0]; rest = rest.slice(1); }
-  if (rest.length) {
-    const subs = lower(r.subs ?? {});
-    const w = rest[0].toLowerCase();
-    let sub: string | undefined = subs[w];
-    if (!sub) {
-      const forms = [w + "s", w + "es", ...(w.endsWith("y") ? [w.slice(0, -1) + "ies"] : []), ...(w.endsWith("s") ? [w.slice(0, -1)] : []),
-        ...(w.endsWith("es") ? [w.slice(0, -2)] : []), ...(w.endsWith("ies") ? [w.slice(0, -3) + "y"] : [])];
-      const near = new Set(forms.filter((k) => k in subs).map((k) => subs[k]));
-      sub = near.size === 1 ? [...near][0] : undefined;
-    }
-    if (!sub) return null;
-    const sd = r.subs![sub];
-    out.sub = sub; out.model = sd.model;
-    if (out.id === null && !sd.all) {
-      let msg = `${ctrl}/${sub} needs an ID: use ${ctrl}/{id}/${sub}`;
-      const pmi = r.model ? modelInfo(specDir, r.model) : null;
-      if (pmi && pmi.embeds.includes(sub)) {
-        const idf = Object.keys(pmi.fields)[0] || "<ID field>";
-        msg += `. For several ${ctrl} at once, embed it on the list instead: resource='${ctrl}', fields='${idf},${sub}.<field>' with your filters (one request, no ID loop)`;
-      }
-      out.idHint = msg;
-    }
-    if (out.id !== null && !sd.by_id) return null;
-  }
-  const oid = out.id ?? (out.idHint ? "{id}" : null);
-  out.path = "/" + [ctrl, ...(oid ? [oid] : []), ...(out.sub ? [out.sub] : [])].join("/");
-  return out;
-}
-
 const byDotsThenName = (a: string, b: string) => (a.split(".").length - b.split(".").length) || (a < b ? -1 : a > b ? 1 : 0);
 const ellipsis = (n: number, cap: number) => (n > cap ? " ..." : "");
 
-export function describeModelText(specDir: string, args: Record<string, unknown>): string | null {
-  // only the public arguments; anything else (unknown names, a location to check) is the engine's to answer or refuse
-  if (Object.keys(args).some((k) => !["model", "section", "contains"].includes(k))) return null;
-  if (typeof args.model !== "string" || !args.model.trim()) return null;
-  const limit = 150;   // the engine's default (limit is not a public argument)
-  const { idx, concepts } = load(specDir);
-  if (!concepts) return null;
-  const model = args.model;
-  const r = findResource(idx, specDir, model);
+
+/** The describe_model tool (errors as the engine reports them). */
+export function describeModel(specDir: string, model: string, section: unknown = "summary", contains: unknown = "", limit = 150): string {
+  const idx = index(specDir), concepts = loadConcepts(specDir);
+  let r: ReturnType<typeof findRes> = null, err: unknown = null;
+  try { const x = findResource(specDir, model, false); r = { ...x, idHint: x.id_hint }; } catch (e) { if (!(e instanceof ToolError)) throw e; err = e; }
   let mname: string, p: string | null;
-  if (r) { if (!r.model) return null; mname = r.model; p = r.path; }
-  else { mname = model.endsWith("Model") ? model.slice(0, -5) : model; p = null; if (!modelInfo(specDir, mname)) return null; }
+  if (r) { mname = r.model ?? "None"; p = r.path; }
+  else { mname = model.endsWith("Model") ? model.slice(0, -5) : model; p = null; if (!modelInfo(specDir, mname)) throw err; }
   const mi = modelInfo(specDir, mname);
-  if (!mi) return null;
+  if (!mi) throw new ToolError(`No spec for model '${mname}'.`);
+  const args = { section, contains };
   const c = String(args.contains ?? "").toLowerCase();
   const cs = c.split(/[|,]/).map((x) => x.trim()).filter(Boolean);
   const terms = cs.length ? cs : [""];
@@ -147,9 +78,7 @@ export function describeModelText(specDir: string, args: Record<string, unknown>
   const known = new Set([...fieldNames, ...eset, ...fsetF]);
   const wrong = Object.entries(concepts.field_aliases ?? {}).filter(([k, v]) => !(k in mi.fields) && !eset.has(k) && !fsetF.has(k) && known.has(v.split(" ")[0].split(".")[0]));
   if (wrong.length) out.push("Common wrong names -> use: " + wrong.map(([k, v]) => `${k} -> ${v}`).join("; "));
-  const low = new Set([mname, ctrl, r?.sub].filter(Boolean).map((n) => String(n).toLowerCase()));
-  for (const cc of concepts.concepts ?? []) if ((cc.on_models ?? []).some((m) => low.has(m.toLowerCase()))) out.push(`Pointer (${cc.id}): ${cc.pointer}`);
-  for (const [k, v] of Object.entries(concepts.filter_quirks ?? {})) if (low.has(k.toLowerCase())) out.push(`Filter note (${k}): ${v}`);
+  out.push(...modelNotes(specDir, [mname, ctrl, r?.sub]));
   if (r?.idHint) out.push("Query note: " + r.idHint);
   out.push("Batch with in(): filters 'UnitID,in,(1,2,3)' (comma list in parentheses; ';' separates clauses) instead of one call per unit/tenant.");
   out.push(`Next: query(resource='${p ? p.replace(/^\/+|\/+$/g, "") : mname}', fields='...', filters='Field,op,value')`);

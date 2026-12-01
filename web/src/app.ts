@@ -1,8 +1,10 @@
-// MCP surface: the low-level SDK Server passes the Python engine's tools and skills through unchanged (docs/WEB.md).
-import { Server, createMcpHandler, ProtocolError, inputRequired, inputResponse, type McpHttpHandler, type Tool } from "@modelcontextprotocol/server";
+// MCP surface (docs/WEB.md): the TypeScript engine in this process, one context per signed-in user, plus the hosted extras
+// (sign-in renewal, download links, embedded files, the table card, prompts, completion, company guide, feedback).
+import { createMcpHandler, ProtocolError, ResourceTemplate, inputRequired, inputResponse, type McpHttpHandler, type Tool } from "@modelcontextprotocol/server";
 import { createHash } from "node:crypto";
-import { z } from "zod";
-import { PyWorker, WorkerPool, PoolBusy, type Json, type WorkerOptions } from "./worker.ts";
+import type { Ctx } from "./engine/context.ts";
+import { toolList, toolsCall } from "./engine/registry.ts";
+import { buildServer, loadSkillCatalog } from "./engine/server.ts";
 import type { Sessions, Renewal } from "./session.ts";
 import { resolveDownload, type Links } from "./links.ts";
 import { GUIDE_TOOL } from "./guide.ts";
@@ -10,19 +12,18 @@ import { promptGet, promptList } from "./prompts.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
-export interface AppOptions extends Omit<WorkerOptions, "dataDir"> {
+export type Json = Record<string, unknown>;
+export interface AppOptions {
+  root: string;             // the repo: recipes/, skills/, spec/, the built card
   dataRoot: string;         // per-user folders live under here
-  maxWorkers: number;
-  idleMs: number;
-  locationOf?: (userKey: string) => string | undefined;   // each user's Rent Manager location (part of their identity)
-  companyOf?: (userKey: string) => string | undefined;    // each user's Rent Manager company (part of their identity)
+  ctxFor: (userKey: string) => Ctx;   // this user's engine context (their folder, their Rent Manager session); the catalog for "" (no user)
+  maxCalls: number;         // tool calls running at once in this process (memory: a 20,000-row answer can take ~350 MB)
+  callTimeoutMs: number;    // answer "did not answer" after this; the call itself still finishes and keeps its slot
   sessions?: Sessions;      // signed-in users: renew the Rent Manager session with the stored login (absent in dev mode)
   reloginUrl?: (userId: string) => string;
   links?: Links;
   guide?: (userId: string, topic: unknown) => string;   // company_guide: this user's company guide, or the generic stub
   feedback?: (userId: string, f: { kind: string; tool: string; summary: string; details: string }) => string;   // returns the reply text
-  // tools ported to TypeScript: name -> runner; null = not available for this user (falls back to the Python worker)
-  native?: Record<string, (userId: string, args: Json) => Promise<Json | null>>;            // files a tool saved for the user -> expiring download links instead of server paths   // a fresh single-use re-login link for this user (URL-mode elicitation)
 }
 
 /** Property names from a resolve answer ("score | id | name | short | match" rows), at most 10, no duplicates. */
@@ -99,39 +100,68 @@ const UNAVAILABLE = "Rent Manager could not be reached to renew your session. Tr
 const renewalError = (r: Renewal) => (r === "invalid" ? text(SIGN_IN_AGAIN) : text(UNAVAILABLE));
 const expired = (r: Json) => r.isError === true && JSON.stringify(r.content ?? "").includes("RM_SESSION_EXPIRED");
 
-const anyObj = z.object({}).passthrough();
-const noMeta = (p: Json) => { const { _meta, ...rest } = p; return rest; };   // the worker speaks the initialize era
-
-/** Error from a worker -> JSON-RPC error with the worker's own code and words (e.g. -32602 unknown skill). */
-function rethrow(e: unknown): never {
-  const rpc = (e as { rpc?: { code: number; message: string } }).rpc;
-  if (rpc) throw new ProtocolError(rpc.code, rpc.message);
-  throw e;
-}
+const BUSY = "The server is busy answering other requests. Try again in a minute.";
 
 // user folder = hash of the full identity: distinct users never share a folder, no path tricks possible
 export const userDir = (dataRoot: string, key: string) => `${dataRoot}/u/${createHash("sha256").update(key).digest("hex")}`;
 
+/** At most `max` calls at once, and one at a time per user (as each user's own engine process did before). A call that runs past
+ *  timeoutMs is answered "did not answer" but keeps its slot until it really ends (no unbounded pile-up). */
+export class CallLimiter {
+  private running = 0;
+  private tails = new Map<string, Promise<void>>();   // per user: the end of their queue
+  private max: number; private timeoutMs: number;
+  constructor(max: number, timeoutMs: number) { this.max = max; this.timeoutMs = timeoutMs; }
+  async run<T>(user: string, work: () => Promise<T>): Promise<T | "busy" | "timeout"> {
+    const deadline = Date.now() + this.timeoutMs, prev = this.tails.get(user) ?? Promise.resolve();
+    let done!: () => void;
+    // the user's turn ends when the call ends or at its deadline (as the old worker was killed then), so a stuck call never locks
+    // the user out; it keeps its global slot until it really ends. The callback runs before the await below, so done is set.
+    const tail = prev.then(() => new Promise<void>((r) => { done = r; setTimeout(r, Math.max(0, deadline - Date.now())).unref(); }));
+    this.tails.set(user, tail);
+    void tail.then(() => { if (this.tails.get(user) === tail) this.tails.delete(user); });
+    // the clock starts at submission: a call still queued behind a stuck one answers "timeout" and never runs
+    const exec = (async (): Promise<T | "busy" | "timeout"> => {
+      await prev;
+      if (Date.now() >= deadline) { done(); return "timeout"; }
+      if (this.running >= this.max) { done(); return "busy"; }
+      this.running++;
+      return work().finally(() => { this.running--; done(); });
+    })();
+    exec.catch(() => {});   // a call answered "timeout" may still fail later: nobody waits for it any more
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<"timeout">((r) => { timer = setTimeout(() => r("timeout"), this.timeoutMs); });
+    try { return await Promise.race([exec, late]); } finally { clearTimeout(timer); }
+  }
+}
+
 export async function createApp(o: AppOptions) {
-  // Catalog worker: no login, no user data. Tool definitions, instructions and the shipped skills come from it.
-  const newCatalog = () => new PyWorker({ ...o, dataDir: `${o.dataRoot}/_catalog` });
-  let catalogWorker = newCatalog();
-  const catalog = () => (catalogWorker.dead ? (catalogWorker = newCatalog()) : catalogWorker);   // restarted if it ever dies
-  const init = await catalog().init();
-  const pyTools = (await catalog().request("tools/list")).tools as Tool[];
+  const skills = await loadSkillCatalog(o.root, true, {});   // the shipped guides only: never a folder's private local/skills
+  const catalog = o.ctxFor("");
   // the card is optional: without its built file the tools carry no _meta and nothing else changes
   const cardFile = path.join(o.root, "web", "src", "cards", "dist", "table-v3.html");
   const card = existsSync(cardFile) ? readFileSync(cardFile, "utf8") : null;
-  const tools = card ? pyTools.map((t) => (CARD_TOOLS.has(t.name) ? { ...t, _meta: { ...t._meta, ui: { resourceUri: CARD_URI }, "ui/resourceUri": CARD_URI } } : t)) : pyTools;
-  // the web server adds ready-made questions and auto-complete for their property argument
-  const caps = { ...(init.capabilities as Json), prompts: { listChanged: false }, completions: {} };
-  const instructions = init.instructions as string;
-  const pool = new WorkerPool((key) => new PyWorker({ ...o, company: o.companyOf?.(key) ?? o.company, location: o.locationOf ? o.locationOf(key) : o.location, dataDir: userDir(o.dataRoot, key) }), o.maxWorkers, o.idleMs);
+  const engineTools = toolList(catalog) as unknown as Tool[];
+  const tools = card ? engineTools.map((t) => (CARD_TOOLS.has(t.name) ? { ...t, _meta: { ...t._meta, ui: { resourceUri: CARD_URI }, "ui/resourceUri": CARD_URI } } : t)) : engineTools;
+  const limiter = new CallLimiter(o.maxCalls, o.callTimeoutMs);
+  const call = async (user: string, name: string, args: Json): Promise<Json> => {
+    const r = await limiter.run(user, () => toolsCall(o.ctxFor(user), name, structuredClone(args) as never));
+    if (r === "busy") return { content: [{ type: "text", text: BUSY }], isError: true };
+    if (r === "timeout") return { content: [{ type: "text", text: "The Rent Manager engine did not answer in time. Try again, or narrow the question (a property, a date range)." }], isError: true };
+    return r as Json;
+  };
 
   const factory = (ctx: { authInfo?: { extra?: Record<string, unknown> } }) => {
     const user = ctx.authInfo?.extra?.user as string | undefined;
     const dev = ctx.authInfo?.extra?.dev === true;   // local dev user: no stored login, its token file is managed by hand
-    const s = new Server({ name: "rentmanager", version: "0.1.0" }, { capabilities: caps, instructions });
+    const mcp = buildServer(() => o.ctxFor(user ?? ""), skills, { prompts: { listChanged: false }, completions: {}, resources: { listChanged: false } });
+    const s = mcp.server;
+    if (card) {   // older card addresses (cached tool lists in chat apps) get the current card too
+      mcp.registerResource("table", CARD_URI, { mimeType: CARD_MIME }, async (uri) => ({ contents: [{ uri: uri.href, mimeType: CARD_MIME, text: card }] }));
+      mcp.registerResource("table-old", new ResourceTemplate("ui://rentmanager/table-v{n}.html", { list: undefined }), { mimeType: CARD_MIME },
+        async (uri, v) => { if (!/^\d+$/.test(String(v.n))) throw new ProtocolError(-32602, `No resource is served at ${uri.href}`); return { contents: [{ uri: uri.href, mimeType: CARD_MIME, text: card }] }; });
+    }
+    s.setRequestHandler("resources/list", async () => ({ resources: card ? [{ uri: CARD_URI, name: "Rent Manager table", mimeType: CARD_MIME }] : [] }));
     s.setRequestHandler("tools/list", async () => ({ tools: [...tools, ...(o.guide ? [GUIDE_TOOL] : []), ...(o.feedback ? [FEEDBACK_TOOL] : [])] }));
     s.setRequestHandler("tools/call", async (req, ctx) => {
       if (!user) return { content: [{ type: "text", text: "Not signed in." }], isError: true };
@@ -140,7 +170,6 @@ export async function createApp(o: AppOptions) {
       try {
         const ss = dev ? undefined : o.sessions;
         const p = req.params as Json;
-        const params = { name: p.name, arguments: p.arguments ?? {} };   // the worker gets the call only (no _meta, inputResponses, requestState)
         // the SDK lifts the 2026-07-28 envelope and the retry's inputResponses out of params into ctx.mcpReq
         const mreq = (ctx as { mcpReq?: { envelope?: Json; inputResponses?: Record<string, unknown> } }).mcpReq;
         const urlOk = canElicitUrl(mreq?.envelope) && !!o.reloginUrl;
@@ -162,7 +191,7 @@ export async function createApp(o: AppOptions) {
           if (r === "invalid") return onInvalid() as never;
           if (r !== "ok") return renewalError(r) as never;
         }
-        const run = async () => (!dev && (await o.native?.[String(p.name)]?.(user, (p.arguments ?? {}) as Json))) || pool.get(user).request("tools/call", params);
+        const run = () => call(user, String(p.name), (p.arguments ?? {}) as Json);
         let res = await run();
         if (ss && expired(res)) {   // the session lapsed anyway: renew once and retry once
           const r = await ss.renew(user);
@@ -183,24 +212,11 @@ export async function createApp(o: AppOptions) {
         }
         return res as never;
       } catch (e) {
-        if ((e as { rpc?: unknown }).rpc) rethrow(e);
-        if (e instanceof PoolBusy) return { content: [{ type: "text", text: "The server is busy answering other requests. Try again in a minute." }], isError: true };
         return { content: [{ type: "text", text: `The Rent Manager engine did not answer (${(e as Error).message}). Try again.` }], isError: true };
       }
     });
-    // skills are shipped files (no user data): served by the catalog worker
-    for (const m of ["skills/list", "skills/get"]) {   // custom methods: the handler receives params
-      s.setRequestHandler(m, { params: anyObj, result: anyObj }, async (params: Json) => {
-        try { return await catalog().request(m, noMeta(params)); } catch (e) { rethrow(e); }
-      });
-    }
-    s.setRequestHandler("resources/read", async (req) => {   // spec method: the handler receives the request
-      // older card addresses (cached tool lists in chat apps) get the current card too
-      if (card && (req.params.uri === CARD_URI || /^ui:\/\/rentmanager\/table-v\d+\.html$/.test(req.params.uri))) return { contents: [{ uri: req.params.uri, mimeType: CARD_MIME, text: card }] } as never;
-      try { return (await catalog().request("resources/read", noMeta(req.params as Json))) as never; } catch (e) { rethrow(e); }
-    });
     s.setRequestHandler("prompts/list", async () => ({ prompts: promptList() }));
-    // Auto-complete a prompt's property argument from THIS user's own property list (their worker, their Rent Manager login).
+    // Auto-complete a prompt's property argument from THIS user's own property list (their context, their Rent Manager login).
     s.setRequestHandler("completion/complete", async (req) => {
       const none = { completion: { values: [] as string[], hasMore: false } };
       const { ref, argument } = req.params as { ref: { type: string }; argument: { name: string; value: string } };
@@ -208,7 +224,7 @@ export async function createApp(o: AppOptions) {
       if (!user || ref?.type !== "ref/prompt" || argument?.name !== "property" || typed.length < 2) return none;
       try {
         if (o.sessions && !dev && (await o.sessions.ensure(user)) !== "ok") return none;
-        const r = await pool.get(user).request("tools/call", { name: "resolve", arguments: { term: typed.slice(0, 60), kind: "property" } });
+        const r = await call(user, "resolve", { term: typed.slice(0, 60), kind: "property" });
         return { completion: { values: completionNames(r), hasMore: false } };
       } catch { return none; }
     });
@@ -217,9 +233,8 @@ export async function createApp(o: AppOptions) {
       if (!r) throw new ProtocolError(-32602, `Unknown prompt: ${req.params.name}. Use prompts/list.`);
       return r;
     });
-    s.setRequestHandler("resources/list", async () => ({ resources: card ? [{ uri: CARD_URI, name: "Rent Manager table", mimeType: CARD_MIME }] : [] }));
     return s;
   };
   const handler: McpHttpHandler = createMcpHandler(factory as never);
-  return { handler, pool, close: () => { pool.close(); catalogWorker.kill(); return handler.close(); } };
+  return { handler, close: () => handler.close() };
 }

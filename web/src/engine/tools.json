@@ -1,0 +1,624 @@
+{
+ "tools": [
+  {
+   "name": "find_recipe",
+   "description": "Rent Manager: find a ready-made recipe for a question about tenants, units, delinquency, vacancy, rent roll, lease expirations, ledgers, P&L/NOI. Optional if the run_recipe catalog already shows a fit. Recipes are curated shortcuts; a standard Rent Manager report asked for by name (balance sheet, cash flow, general ledger...) is run with list_reports + run_report.",
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "The user's question or key words"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "fn": "t_find_recipe",
+   "positional": [
+    "query"
+   ]
+  },
+  {
+   "name": "run_recipe",
+   "description": "Rent Manager: run a ready-made recipe by name (delinquency, vacancy, rent roll, P&L, ledgers...).",
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "Recipe name from the catalog"
+    },
+    "params": {
+     "type": "object",
+     "description": "e.g. {\"property\": \"Oak Court\", \"period\": \"last month\"}; recipe params may also be given at top level"
+    },
+    "show": {
+     "type": "integer",
+     "description": "Rows to show inline (default 40; 10 when over 1000 rows); page the rest with read_result"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "fn": "t_run_recipe",
+   "positional": [
+    "name"
+   ]
+  },
+  {
+   "name": "resolve",
+   "description": "Rent Manager: turn a property name, nickname, owner LLC, property address or unit street address into a PropertyID (term='' lists all properties); kind=tenant|unit|owner|vendor searches those by name, live.",
+   "properties": {
+    "term": {
+     "type": "string",
+     "description": "Name, nickname, or part of it"
+    },
+    "kind": {
+     "type": "string",
+     "description": "property (default), tenant, unit, owner, vendor"
+    },
+    "property": {
+     "type": "string",
+     "description": "Optional property to narrow tenant/unit search"
+    }
+   },
+   "required": [],
+   "fn": "t_resolve",
+   "positional": []
+  },
+  {
+   "name": "search_models",
+   "description": "Rent Manager: when no recipe fits, find API resources (tables such as tenants, units, charges, work orders) for some words; also lists related reports and recipes.",
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "Words like 'work orders' or 'tenant payments'"
+    },
+    "limit": {
+     "type": "integer",
+     "description": "Max results (8)"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "fn": "t_search_models",
+   "positional": [
+    "query"
+   ]
+  },
+  {
+   "name": "describe_model",
+   "description": "Rent Manager: show a resource's fields, filters, embeds and sub-resources. section=summary|fields|filters|embeds|subs; contains= narrows.",
+   "properties": {
+    "model": {
+     "type": "string",
+     "description": "Resource or model, e.g. Units, Tenant, Tenants/OpenReceivables"
+    },
+    "section": {
+     "type": "string",
+     "description": "summary (default), fields, filters, embeds, subs"
+    },
+    "contains": {
+     "type": "string",
+     "description": "Only names containing this text"
+    }
+   },
+   "required": [
+    "model"
+   ],
+   "fn": "t_describe_model",
+   "positional": [
+    "model"
+   ]
+  },
+  {
+   "name": "enum_values",
+   "description": "Rent Manager: list the allowed values of an enum type (names that start with 'e', e.g. eLeasePeriod).",
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "Enum name"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "fn": "t_enum_values",
+   "positional": [
+    "name"
+   ]
+  },
+  {
+   "name": "count",
+   "description": "Rent Manager: fast record count (1 API call) for tenants, units, charges etc. Use before query to see how big a pull is.",
+   "properties": {
+    "resource": {
+     "type": "string",
+     "description": "e.g. Units, Tenants, Leases"
+    },
+    "filters": {
+     "type": "string",
+     "description": "Field,op,value;Field2,op,value. DateTime filters require real dates, not literal null; use query with local where for missing dates."
+    }
+   },
+   "required": [
+    "resource"
+   ],
+   "fn": "t_count",
+   "positional": [
+    "resource"
+   ]
+  },
+  {
+   "name": "query",
+   "description": "Rent Manager: live read-only query of one resource (tenants, units, leases, rent, transactions...) with validated filters/fields/embeds; can group/sum locally. BATCH ids in one call: UnitID,in,(1,2,3), never one call per unit/tenant. Saves JSON+CSV to out/.",
+   "properties": {
+    "resource": {
+     "type": "string",
+     "description": "Units | Tenants/123/Transactions | Tenants/123"
+    },
+    "filters": {
+     "type": "string",
+     "description": "Field,op,value;... ops eq ne gt ge lt le in ni ct sw ew bt. DateTime filters require real dates, not literal null; for missing dates include the field and use local where='EndDate,eq,' (only fetched rows)."
+    },
+    "fields": {
+     "type": "string",
+     "description": "Comma list; dotted for embedded (Property.Name) - embeds are added automatically"
+    },
+    "embeds": {
+     "type": "string",
+     "description": "Comma list of embeds"
+    },
+    "orderby": {
+     "type": "string",
+     "description": "Field or -Field"
+    },
+    "max_records": {
+     "type": "integer",
+     "description": "Max rows (default 5000 = RM_MAX_ROWS; up to 20000). Newest rows are kept; a CAPPED line says what is missing"
+    },
+    "page_size": {
+     "type": "integer",
+     "description": "Optional page size"
+    },
+    "parallel": {
+     "type": "integer",
+     "description": "Parallel page requests (default 4)"
+    },
+    "save_as": {
+     "type": "string",
+     "description": "Output file base name"
+    },
+    "allow_fanout": {
+     "type": "boolean",
+     "description": "Only if the user insists: lift the per-record call budget (prefer a report or one bulk query)"
+    },
+    "most_recent_first": {
+     "type": "boolean",
+     "description": "Newest rows first by the date column (keeps the NEWEST rows; use for ledgers/leases)"
+    },
+    "first_per": {
+     "type": "string",
+     "description": "After sorting keep only the first row per this column, e.g. orderby=-MoveOutDate + first_per=UnitID = newest lease per unit"
+    },
+    "count_distinct": {
+     "type": "string",
+     "description": "With group_by: also count distinct values of this column per group, e.g. UnitID = units, not rows, when an embed repeats a unit"
+    },
+    "summary": {
+     "type": "string",
+     "description": "rent (on RecurringCharges: tenant+subsidy portions and total per tenant) | ledger (on Tenants/{id}/Transactions: last rent charge, last payment, balance)"
+    },
+    "as_of": {
+     "type": "string",
+     "description": "With summary=rent: rent in effect on this date (default: latest per tenant)"
+    },
+    "columns": {
+     "type": "string",
+     "description": "Comma list of columns to keep/order (after flattening, e.g. Property.Name)"
+    },
+    "group_by": {
+     "type": "string",
+     "description": "Column(s) to group by; gives count + sums"
+    },
+    "sum": {
+     "type": "string",
+     "description": "Column(s) to total"
+    },
+    "sort": {
+     "type": "string",
+     "description": "Column(s) to sort by; prefix - for descending"
+    },
+    "top": {
+     "type": "integer",
+     "description": "Keep only the first N rows (after sort)"
+    },
+    "where": {
+     "type": "string",
+     "description": "Local row filter 'Column,op,value' (eq ne gt ge lt le ct)"
+    },
+    "show": {
+     "type": "integer",
+     "description": "Rows to show inline (default 40; 10 when the result has over 1000 rows); replies are size-capped, page the rest with read_result"
+    }
+   },
+   "required": [
+    "resource"
+   ],
+   "fn": "t_query",
+   "positional": [
+    "resource"
+   ]
+  },
+  {
+   "name": "list_reports",
+   "description": "Rent Manager: search the built-in (standard) Rent Manager reports by name or words (balance sheet, income statement/P&L, trial balance, cash flow, general ledger, aged receivables, rent roll, vacancy...), or list them. Use this for any standard report asked for by name, then run_report(id). Guide: skill://report-parameters-and-basis/SKILL.md.",
+   "properties": {
+    "search": {
+     "type": "string",
+     "description": "Words, e.g. 'rent roll'"
+    },
+    "limit": {
+     "type": "integer",
+     "description": "Max results (20)"
+    }
+   },
+   "required": [],
+   "fn": "t_list_reports",
+   "positional": []
+  },
+  {
+   "name": "report_info",
+   "description": "Rent Manager: parameters (keys, defaults, allowed values) of a built-in report.",
+   "properties": {
+    "id": {
+     "type": "string",
+     "description": "Report ID or name"
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "fn": "t_report_info",
+   "positional": [
+    "id"
+   ]
+  },
+  {
+   "name": "run_report",
+   "description": "Rent Manager: run a built-in report live, e.g. a balance sheet, income statement or rent roll (ONE call; all properties unless property= is given). Returns the main grid; JSON saved to out/.",
+   "properties": {
+    "id": {
+     "type": "string",
+     "description": "Report ID or name"
+    },
+    "parameters": {
+     "type": "string",
+     "description": "Key,Value;Key2,Value2 (see report_info)"
+    },
+    "property": {
+     "type": "string",
+     "description": "Property name(s)/ID(s), comma separated; empty = all properties"
+    },
+    "grid": {
+     "type": "string",
+     "description": "Which grid to show (default: biggest)"
+    },
+    "save_as": {
+     "type": "string",
+     "description": "Output file base name"
+    },
+    "columns": {
+     "type": "string",
+     "description": "Comma list of columns to keep/order (after flattening, e.g. Property.Name)"
+    },
+    "group_by": {
+     "type": "string",
+     "description": "Column(s) to group by; gives count + sums"
+    },
+    "sum": {
+     "type": "string",
+     "description": "Column(s) to total"
+    },
+    "sort": {
+     "type": "string",
+     "description": "Column(s) to sort by; prefix - for descending"
+    },
+    "top": {
+     "type": "integer",
+     "description": "Keep only the first N rows (after sort)"
+    },
+    "where": {
+     "type": "string",
+     "description": "Local row filter 'Column,op,value' (eq ne gt ge lt le ct)"
+    },
+    "show": {
+     "type": "integer",
+     "description": "Rows to show inline (default 40; 10 when the result has over 1000 rows); replies are size-capped, page the rest with read_result"
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "fn": "t_run_report",
+   "positional": [
+    "id"
+   ]
+  },
+  {
+   "name": "find_attachments",
+   "description": "Rent Manager: find files stored in Rent Manager (lease PDFs, riders, tenant files) for parent ids. source: tenant_history|unit_history|owner_history|vendor_history|service_issue|property_history (history notes, one id each; filter by category name/id such as Lease, Rider, Renewal), lease (LeaseIDs, or parent='unit' with UnitIDs; lease-renewal attachments: a lease PDF often sits on an EARLIER renewal), property_files, custom_field (parent=tenant|property|unit|owner|vendor|service_issue). Returns one row per file with file_ref for download_file; nothing is downloaded. Max 50 ids (lease 400); ids are location-specific.",
+   "properties": {
+    "source": {
+     "type": "string",
+     "description": "tenant_history|unit_history|owner_history|vendor_history|service_issue|property_history|lease|property_files|custom_field"
+    },
+    "ids": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "array",
+       "items": {
+        "type": [
+         "integer",
+         "string"
+        ]
+       }
+      }
+     ],
+     "description": "Parent id(s): TenantIDs, LeaseIDs, PropertyIDs..."
+    },
+    "parent": {
+     "type": "string",
+     "description": "custom_field: tenant|property|unit|owner|vendor|service_issue; lease: lease (default) or unit"
+    },
+    "category": {
+     "type": "string",
+     "description": "History category name(s) or id(s), e.g. 'Lease,Rider'"
+    },
+    "name_contains": {
+     "type": "string",
+     "description": "Text in file name, description or note"
+    },
+    "extension": {
+     "type": "string",
+     "description": "e.g. pdf or pdf,docx"
+    },
+    "start": {
+     "type": "string",
+     "description": "Earliest date"
+    },
+    "end": {
+     "type": "string",
+     "description": "Latest date"
+    },
+    "limit": {
+     "type": "integer",
+     "description": "Rows shown (100)"
+    }
+   },
+   "required": [
+    "source",
+    "ids"
+   ],
+   "fn": "t_find_attachments",
+   "positional": [
+    "source",
+    "ids"
+   ]
+  },
+  {
+   "name": "download_file",
+   "description": "Rent Manager: get a file found by find_attachments. mode=auto: text-like files (txt csv json xml html eml md) come back as text; PDFs/images/docs are saved to out/files/; the assistant reads them with embed=true. Use the saved path with local file tools if this client has them; otherwise give the user the path. text: in memory only, nothing saved; link: current signed DownloadURL (secret, never post it); save: always save. file_ref may be a list (max 20).",
+   "properties": {
+    "file_ref": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     ],
+     "description": "file_ref(s) from find_attachments"
+    },
+    "download_url": {
+     "type": "string",
+     "description": "Alternative: a rentmanager.com download link"
+    },
+    "mode": {
+     "type": "string",
+     "description": "auto (default) | text | link | save"
+    },
+    "save_as": {
+     "type": "string",
+     "description": "Saved file name (no path)"
+    },
+    "return_text": {
+     "type": "boolean",
+     "description": "Return text of text/PDF files (default true)"
+    },
+    "embed": {
+     "type": "boolean",
+     "description": "Hosted server only: also put the file itself into this reply so YOU can read it. Large: it uses a lot of your context. Only when the user wants you to work on the file's contents; otherwise give the user the link."
+    }
+   },
+   "required": [],
+   "fn": "t_download_file",
+   "positional": []
+  },
+  {
+   "name": "locations",
+   "description": "Rent Manager: list the locations (separate databases, IDs repeat) this API user can use; every tool takes location=<name or id>.",
+   "properties": {},
+   "required": [],
+   "fn": "t_locations",
+   "positional": []
+  },
+  {
+   "name": "report_pdf",
+   "description": "Rent Manager: PDF of a built-in report (PDF rent roll, PDF aged receivables...), one PDF file per property, saved to out/ for the USER to open. To answer questions about a report's content use run_recipe/run_report data, not the PDF.",
+   "properties": {
+    "report": {
+     "type": "string",
+     "description": "Report ID or name, e.g. 67 (RentRoll)"
+    },
+    "properties": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "integer"
+      },
+      {
+       "type": "array",
+       "items": {
+        "type": [
+         "string",
+         "integer"
+        ]
+       }
+      }
+     ],
+     "description": "Property names/IDs (list, comma string or one ID); one PDF each; empty = one portfolio-wide PDF"
+    },
+    "parameters": {
+     "type": "string",
+     "description": "Other report options Key,Value;Key2,Value2 (see report_info)"
+    },
+    "save_as": {
+     "type": "string",
+     "description": "File name prefix"
+    },
+    "embed": {
+     "type": "boolean",
+     "description": "Hosted server only: also put the file itself into this reply so YOU can read it. Large: it uses a lot of your context. Only when the user wants you to work on the file's contents; otherwise give the user the link."
+    }
+   },
+   "required": [
+    "report"
+   ],
+   "fn": "t_report_pdf",
+   "positional": [
+    "report"
+   ]
+  },
+  {
+   "name": "read_result",
+   "description": "Rent Manager: page through the full table of an earlier reply that ended with a MORE line (its result_id). Returns CSV rows from offset, whole rows up to max_chars; the last line gives the next offset or says all rows were delivered. Reads the saved result; nothing is re-queried.",
+   "properties": {
+    "result_id": {
+     "type": "string",
+     "description": "result_id from the MORE line"
+    },
+    "offset": {
+     "type": "integer",
+     "description": "First row, 0-based (the MORE/Next line gives it)"
+    },
+    "limit": {
+     "type": "integer",
+     "description": "Max rows in this page (default: as many as fit max_chars)"
+    },
+    "columns": {
+     "type": "string",
+     "description": "Comma list of columns to return (default all)"
+    },
+    "max_chars": {
+     "type": "integer",
+     "description": "Page size in characters (default 20000, max 60000)"
+    }
+   },
+   "required": [
+    "result_id"
+   ],
+   "fn": "t_read_result",
+   "positional": [
+    "result_id"
+   ]
+  }
+ ],
+ "LOCATION_ARG": {
+  "type": "string",
+  "description": "Location name or ID (separate database); omit = default; see locations"
+ },
+ "HIDDEN": [
+  "page_size",
+  "parallel",
+  "save_as"
+ ],
+ "TITLES": {
+  "find_recipe": "Find recipe",
+  "run_recipe": "Run recipe",
+  "resolve": "Resolve names to IDs",
+  "search_models": "Search API resources",
+  "describe_model": "Describe resource",
+  "enum_values": "Enum values",
+  "count": "Count records",
+  "query": "Query resource",
+  "list_reports": "List reports",
+  "report_info": "Report parameters",
+  "run_report": "Run report",
+  "report_pdf": "Report as PDF",
+  "find_attachments": "Find attachments",
+  "download_file": "Download file",
+  "locations": "List locations",
+  "read_result": "Read saved result"
+ },
+ "LOCAL_ONLY": [
+  "describe_model",
+  "enum_values",
+  "list_reports",
+  "read_result",
+  "report_info",
+  "search_models"
+ ],
+ "NO_LOCATION": [
+  "read_result"
+ ],
+ "ARG_ALIASES": {
+  "list_reports": {
+   "query": "search"
+  },
+  "find_recipe": {
+   "question": "query"
+  },
+  "search_models": {
+   "search": "query"
+  }
+ },
+ "FLAT_ARG": {
+  "anyOf": [
+   {
+    "type": "string"
+   },
+   {
+    "type": "number"
+   },
+   {
+    "type": "boolean"
+   },
+   {
+    "type": "array",
+    "items": {
+     "type": [
+      "string",
+      "integer"
+     ]
+    }
+   }
+  ],
+  "description": "Recipe param given at top level (same as in params)"
+ },
+ "EMBED_TOOLS": [
+  "report_pdf",
+  "download_file"
+ ],
+ "INSTRUCTIONS": "Rent Manager: read-only, LIVE data. Never request passwords in chat. If no property is named, ask which or confirm the whole portfolio. Quote Scope and Answer lines and numbers exactly; do no arithmetic. Prefer run_recipe; use bulk calls, never per-tenant loops. Files are local, not uploaded; share/open only using the client's available file tools, otherwise show the saved path.\n1. Recipe fits: run_recipe(name, params) directly; find_recipe is optional. Dates: YYYY-MM-DD, 'September 2026', 'ytd'; ranges: period=.\n2. No recipe, or a report by name (balance sheet): list_reports(words) -> run_report(id, parameters); one covers all properties.\n3. PDF: report_pdf(report, properties); for report contents use run_recipe/run_report.\n4. Else search_models -> describe_model -> count -> query. Batch ids: UnitID,in,(1,2,3). enum_values lists enums; report_info lists report options.\nBIG RESULTS: 'MORE:' = rows missing; use read_result(result_id, offset) when offered unless a shared filesystem is confirmed. Don't raise show.\nRENT = recurring charges + subsidy: query RecurringCharges summary='rent'. Ledger = paid history only.\nVague name: resolve(term) first (names, LLC, addresses, owners; '' lists all); no confident match: ask user. kind=tenant|unit|owner|vendor.\nFiles: find_attachments -> download_file. locations lists databases; location=name/ID on any tool.\nFilters 'Field,op,value' joined by ';'; ops eq ne gt ge lt le in ni ct sw ew bt; nested Property.IsActive,eq,true; orderby -Field."
+}

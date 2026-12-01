@@ -1,0 +1,11 @@
+[[["PropertyID,in,({property})", {"property": "1,2"}], "PropertyID,in,(1,2)"],
+[["PropertyID,in,({property})", {"property": ""}], null],
+[["{x}", {"x": null}], null],
+[["{x}", {"x": 0}], "0"],
+[["?flag|A,eq,1", {"flag": "true"}], "A,eq,1"],
+[["?flag|A,eq,1", {"flag": false}], null],
+[["?!flag|A,eq,1", {"flag": false}], "A,eq,1"],
+[["{a}-{b}", {"a": 1, "b": null}], "1-"],
+[[5, {}], 5],
+[["X,eq,{y}", {"y": ""}], null],
+[["{a},{b}", {"a": "1", "b": ""}], null]]
