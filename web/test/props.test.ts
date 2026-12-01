@@ -2,14 +2,14 @@
 // engine on the same fake. Plus isolation: two users in ONE process never see each other's cached property list.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { WEB } from "./helpers.ts";
 import { startFakeRm } from "./fake_rm.ts";
 import { parseJson, dumps, type Cell } from "../src/engine/py.ts";
 import { makeCtx, type Ctx } from "../src/engine/context.ts";
-import { resolvePropertyIds, tResolve } from "../src/engine/props.ts";
+import { properties, resolvePropertyIds, tResolve } from "../src/engine/props.ts";
 import { ToolError } from "../src/engine/errors.ts";
 import { RmClient } from "../src/rm.ts";
 
@@ -38,4 +38,18 @@ test("two users in one process: each gets their own property list; the cache is 
   await resolvePropertyIds(a, "Alpha Court");
   assert.equal(calls.a, 1);   // the second lookup used A's own cache
   await assert.rejects(resolvePropertyIds(b, "Alpha Court"), ToolError);   // B never sees A's property
+});
+
+test("local/aliases.json older than a week is rebuilt once from the live list; nicknames are kept; a fresh one is not", async () => {
+  let calls = 0;
+  const ctx = newCtx(async () => { calls++; return { status: 200, headers: new Headers(), text: `[{"PropertyID":1,"Name":"Alpha Court","IsActive":true},{"PropertyID":2,"Name":"New Place","IsActive":true}]` }; });
+  ctx.now = () => new Date("2026-03-31T12:00:00");
+  const file = path.join(ctx.dataDir, "local", "aliases.json"), write = (generated: string) => { mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ generated, properties: [{ id: 1, name: "Alpha Court", short: "", aliases: ["the court"], billing: [], address: "", owners: [] }] })); };
+  write("2026-03-28");
+  assert.equal((await properties(ctx)).length, 1); assert.equal(calls, 0);   // 3 days old: used as is
+  write("2026-03-20");
+  assert.deepEqual((await properties(ctx)).map((p) => [p.name, p.aliases]), [["Alpha Court", ["the court"]], ["New Place", []]]);
+  assert.equal(calls, 1);
+  assert.match(readFileSync(file, "utf8"), /"generated": ?"2026-03-31"/);
 });

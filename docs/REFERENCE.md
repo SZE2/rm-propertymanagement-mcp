@@ -45,13 +45,22 @@ The server speaks both kinds of MCP clients over stdio:
 - A request whose `_meta` names another version gets error `-32022` (Unsupported protocol version) with `data.supported` listing only `2026-07-28`, the one version served without `initialize`. Older versions are reached through `initialize`. A missing or invalid `clientCapabilities` gets `-32602`. `ping` and `logging/setLevel` do not exist in 2026-07-28 and get `-32601`.
 - A request takes the new path when its `_meta` has `io.modelcontextprotocol/protocolVersion` set to anything other than 2024-11-05, 2025-03-26 or 2025-06-18. `initialize`, requests without that `_meta` key, and requests naming one of those three versions are answered as before.
 
+## The property list (how names are found)
+How `resolve` and the `property` argument of every tool turn what you typed ("Oak Court", "the tower", an owner LLC, a street address) into a Rent Manager PropertyID.
+- **On your own computer.** Setup reads every property once (`GET /Properties`: name, short name, active, billing names, address, current owners) and writes `local/aliases.json`. Add your own nicknames to each property's `aliases` list. The file is used from then on, so a lookup costs no Rent Manager call.
+- **It updates itself weekly.** When the file is more than 7 days old, the first lookup reads `/Properties` again and rewrites it, keeping your nicknames (at most once per server start; if Rent Manager cannot be reached the old list is used). A property added or renamed today: `node web/src/setup.ts --aliases`. Delete the file to always use the live list instead.
+- **Another location** (`location=`) is another database: its list is always read live and kept 15 minutes.
+- **Hosted server.** There is no file: the list is read from Rent Manager only when a tool needs to look up a property, and kept for 15 minutes per signed-in user. Nothing polls in the background.
+- **Unit addresses** (a unit's own street address, tried when no property name matches well) are read live when needed and kept 4 hours.
+- **Not updated by themselves:** `local/charge_types.json` (which charge types count as rent or subsidy; written once by setup or the doctor, yours to edit; `--charge-types --force` rewrites it) and the downloaded API structure (`spec/`; `--refresh` after a Rent Manager upgrade).
+
 ## Maintenance
 | Command | When |
 |---|---|
 | `node web/src/doctor.ts` | something seems wrong: checks login, privileges (X-Checked-Privileges), rate limit, index age, recipes |
 | `node web/src/setup.ts --refresh` | after a Rent Manager upgrade (downloads the API structure again) |
 | `node web/src/setup.ts --index` | after a privilege change (rebuilds the index + access check) |
-| `node web/src/setup.ts --aliases` | properties added/renamed (keeps your nicknames) |
+| `node web/src/setup.ts --aliases` | a property added or renamed today (it refreshes by itself weekly; keeps your nicknames) |
 | `node web/src/setup.ts --charge-types --force` | charge types added/renamed (rewrites `local/charge_types.json`) |
 | `npm ci --omit=dev --prefix web` | after each update (server packages) |
 | `web/gate.sh` | developer checks: type check, offline tests against a fake Rent Manager, privacy scan (needs `npm ci --prefix web`) |
