@@ -7,6 +7,10 @@ On 2026-10-19 the public git history was reset to start at 0.10.0-beta. The entr
 
 ## [Unreleased]
 
+## [0.21.1-beta] - 2026-12-01
+
+- Changed (hosted): each user's property list is kept 7 days instead of 15 minutes (one Rent Manager read per user per week instead of one per busy 15 minutes). A property added or renamed in Rent Manager can take up to that long to be found by name; its ID always works.
+
 ## [0.21.0-beta] - 2026-12-01
 
 The whole project is now TypeScript on Node: the local server, setup, the health check and the hosted server run one engine. Python is no longer needed (or used) anywhere. The last Python version is release `v0.11.0-beta`.
@@ -133,7 +137,8 @@ First public release. Unofficial, read-only, beta.
 
 Before this release the project went through internal development iterations (labelled v1 to v10 in private notes). They were never published and are not part of the public version history.
 
-[Unreleased]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.21.0-beta...HEAD
+[Unreleased]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.21.1-beta...HEAD
+[0.21.1-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.21.0-beta...v0.21.1-beta
 [0.21.0-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.20.0-beta...v0.21.0-beta
 [0.20.0-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.11.0-beta...v0.20.0-beta
 [0.11.0-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.10.0-beta...v0.11.0-beta
