@@ -44,8 +44,9 @@ export async function doctor(root: string, out: (s: string) => void = console.lo
     const r = await g(p, { params: { pageSize: 1 }, location: loc || undefined, text: true, checkedPrivileges: true });
     last = r.headers;
     const ok = r.status === 200 ? true : r.status === 204 || p === ACCOUNTING ? null : false;
-    line(ok, `${p.padEnd(12)} HTTP ${r.status}  total=${r.headers.get("x-total-results") ?? "?"}  privileges: ${(r.headers.get("x-checked-privileges") ?? "-").slice(0, 150)}${r.status === 200 ? "" :
-      `  -> data from this area will be MISSING from answers: give the API user View privileges / property access in Rent Manager, then re-run ${CMD.setup} --index`}`);
+    const fix = typeof r.status !== "number" ? `  -> not checked; re-run ${CMD.setup} (the API structure may be incomplete)`
+      : `  -> data from this area will be MISSING from answers: give the API user View privileges / property access in Rent Manager, then re-run ${CMD.setup} --index`;
+    line(ok, `${p.padEnd(12)} ${typeof r.status === "number" ? "HTTP " : ""}${r.status}  total=${r.headers.get("x-total-results") ?? "?"}  privileges: ${(r.headers.get("x-checked-privileges") ?? "-").slice(0, 150)}${r.status === 200 ? "" : fix}`);
   }
   const lim = ["x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-resettime"].filter((k) => last?.get(k)).map((k) => `${k}=${last!.get(k)}`);
   line(lim.length ? true : null, `rate limit: ${lim.join(", ") || "headers not seen"} (this server sends at most ${env.RM_RATE || 7} req/s)`);
