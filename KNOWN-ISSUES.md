@@ -40,6 +40,6 @@ To report a problem, ask your Claude to file a GitHub issue (it shows you the te
 
 ## Not built yet
 - Lease audit and blended rent roll workflows (the pieces exist: recurring charges with `summary='rent'`, `find_attachments`, `download_file`).
-- Normal Claude mobile/cloud chats and claude.ai have no remote setup here (why: [docs/WEB-CHAT.md](docs/WEB-CHAT.md)). ChatGPT web has a separate private tunnel guide; mobile and Work Cloud execution remain untested.
+- Normal Claude mobile/cloud chats and claude.ai cannot reach this local setup; they need the hosted web server ([docs/HOSTING.md](docs/HOSTING.md)). ChatGPT web has a separate private tunnel guide; mobile and Work Cloud execution remain untested.
 - The free-form Rent Manager Help text is not included.
 - Haiku end-to-end evals of the four persona question sets have not been run.
