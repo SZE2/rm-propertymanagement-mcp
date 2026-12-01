@@ -4,7 +4,7 @@
 // Caches live on the user's ctx (15 minutes for the property list, 4 hours for unit addresses), never shared.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { Ctx } from "./context.ts";
+import { CMD, type Ctx } from "./context.ts";
 import { ToolError } from "./errors.ts";
 import { api, apiError, fetchRows } from "./fetch.ts";
 import { ratio } from "./fuzzy.ts";
@@ -84,7 +84,7 @@ export async function writeAliasesStub(ctx: Ctx): Promise<number> {
   const props = await liveProperties(ctx), d = ctx.now();
   const rows = props.map((p) => new Map<string, Cell>([["id", p.id], ["name", p.name], ["short", p.short], ["active", p.active ?? true],
     ["aliases", (old.get(keyOf(p.id)) as Cell[]) ?? []], ["billing", p.billing], ["address", p.address], ["owners", p.owners]]));
-  const doc = new Map<string, Cell>([["note", "Add nicknames to 'aliases' (e.g. [\"the tower\", \"bldg 5\"]). billing/address/owners are filled from Rent Manager. Regenerate: python3 setup.py --aliases"],
+  const doc = new Map<string, Cell>([["note", "Add nicknames to 'aliases' (e.g. [\"the tower\", \"bldg 5\"]). billing/address/owners are filled from Rent Manager. Regenerate: " + CMD.setup + " --aliases"],
     ["generated", `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`], ["properties", rows]]);
   writeFileSync(aliasesFile(ctx), dumps(doc));   // shortcut: compact-ish (Python wrote indent=1); same content, read back identically
   return props.length;

@@ -2,6 +2,7 @@
 // user (read-only data, the same for everyone). Ported from server.py idx/concepts/concept_hits/suggestion_hits/model_notes.
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { CMD } from "./context.ts";
 import { ToolError } from "./errors.ts";
 
 export type Sub = { model?: string; by_id?: boolean; all?: boolean; multi?: boolean; params?: string[] };
@@ -26,7 +27,7 @@ export function index(specDir: string): Index {
   const l = at(specDir);
   if (!l.idx) {
     try { l.idx = readJson(path.join(specDir, "index.json")); }
-    catch { throw new ToolError("spec/index.json missing. Run: setup.py (py -3 setup.py on Windows, python3 setup.py on macOS/Linux)"); }
+    catch { throw new ToolError(`spec/index.json missing. Run: ${CMD.setup} (in the project folder)`); }
   }
   return l.idx!;
 }

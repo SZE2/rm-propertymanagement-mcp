@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Guided setup for the local read-only server (ported from setup.py). Credentials go to .env (owner-only) and are never printed.
+// Guided setup for the local read-only server. Credentials go to .env (owner-only) and are never printed.
 // Use a READ-ONLY Rent Manager user with API access. `node web/src/setup.ts --help` lists every option and starts nothing.
 import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";

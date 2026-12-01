@@ -1,6 +1,6 @@
 // The API structure (not business data): download it from /APIInformation and the report metadata into spec/, then build
-// spec/index.json, the search map the engine reads. Ported from spec_pull.py and spec_index.py. Read-only GETs; resumable
-// (files already there are skipped unless refresh). Same index.json bytes as spec_index.py, apart from the build time.
+// spec/index.json, the search map the engine reads. Read-only GETs; resumable
+// (files already there are skipped unless refresh).
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Ctx } from "./engine/context.ts";

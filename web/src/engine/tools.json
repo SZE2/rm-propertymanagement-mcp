@@ -412,7 +412,7 @@
   },
   {
    "name": "download_file",
-   "description": "Rent Manager: get a file found by find_attachments. mode=auto: text-like files (txt csv json xml html eml md) come back as text; PDFs/images/docs are saved to out/files/ plus extracted PDF text when a PDF library exists. Use the saved path with local file tools if this client has them; otherwise give the user the path. text: in memory only, nothing saved; link: current signed DownloadURL (secret, never post it); save: always save. file_ref may be a list (max 20).",
+   "description": "Rent Manager: get a file found by find_attachments. mode=auto: text-like files (txt csv json xml html eml md) come back as text; PDFs/images/docs are saved to out/files/; the assistant reads them with embed=true. Use the saved path with local file tools if this client has them; otherwise give the user the path. text: in memory only, nothing saved; link: current signed DownloadURL (secret, never post it); save: always save. file_ref may be a list (max 20).",
    "properties": {
     "file_ref": {
      "anyOf": [

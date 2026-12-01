@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Health check for the local read-only server (ported from doctor.py). Never prints credentials.
+// Health check for the local read-only server. Never prints credentials.
 //   node web/src/doctor.ts [--root <folder>]
 // OK = fine. WARN = continue, but read it (a WARN on a privilege / HTTP 204 line means that data will be MISSING from answers until
 // the Rent Manager user gets View privileges / property access). FAIL = stop and fix. Exit code 1 when any FAIL.

@@ -14,7 +14,7 @@ export function enumValues(specDir: string, name0: unknown): string {
   if (!real) throw new ToolError(`Unknown enum '${name}'. Close: ${suggest(name, names, 8).join(", ")}`);
   let d: { Value?: unknown; Name?: unknown; Description?: unknown }[];
   try { d = readJson(path.join(specDir, "enums", `${real}.json`)); }
-  catch { throw new NotRun(`Enum '${real}' exists in Rent Manager, but its values are not in the local spec. Read the field's values from query results instead (e.g. group_by on that field); re-running spec_pull.py may add them.`); }
+  catch { throw new NotRun(`Enum '${real}' exists in Rent Manager, but its values are not in the local spec. Read the field's values from query results instead (e.g. group_by on that field); re-running setup with --refresh may add them.`); }
   if (!Array.isArray(d)) d = [];
   const v = (x: unknown) => (x === null || x === undefined ? "None" : typeof x === "boolean" ? (x ? "True" : "False") : String(x));   // like Python's str()
   return `${real}:\n` + d.map((e) => `${v(e.Value)} = ${v(e.Name)}${e.Description && e.Description !== e.Name ? ` (${v(e.Description)})` : ""}`).join("\n");

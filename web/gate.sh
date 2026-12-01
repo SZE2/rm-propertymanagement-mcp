@@ -8,6 +8,8 @@ echo "== type check";        npx tsc --noEmit
 echo "== build table card";  node src/cards/build.mjs
 echo "== engine settings come from the user context only (process.env holds deployment secrets)"
 ! grep -rnE "process\.env[.[]" src/engine src/tools || { echo "engine/tools read process.env"; exit 1; }
+echo "== no retired Python commands in the code (users run node web/src/setup.ts / doctor.ts)"
+! grep -rnE "(setup|doctor|spec_pull|spec_index)\.py|py -3\b|python3 [a-z]" src --include=*.ts --include=*.json || { echo "a retired Python command is still named"; exit 1; }
 echo "== web tests";         node --test test/*.test.ts > "$TMP/web.log" 2>&1 || { tail -40 "$TMP/web.log"; exit 1; }
 grep -E "^ℹ (pass|fail|skipped)" "$TMP/web.log"
 cd "$ROOT"
