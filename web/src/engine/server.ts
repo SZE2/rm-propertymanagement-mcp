@@ -24,8 +24,8 @@ function mergedSkillFiles(roots: string[]): SkillFiles {
 }
 
 /** The guides: skills/ always; local/skills/ (one installation's own) only when running locally. RM_MCP_SKILLS=0 turns them off. */
-export async function loadSkillCatalog(root: string, hosted: boolean): Promise<SkillCatalog | null> {
-  if (process.env.RM_MCP_SKILLS === "0") return null;
+export async function loadSkillCatalog(root: string, hosted: boolean, env: NodeJS.ProcessEnv = process.env): Promise<SkillCatalog | null> {
+  if (env.RM_MCP_SKILLS === "0") return null;
   const roots = [path.join(root, "skills"), ...(hosted ? [] : [path.join(root, "local", "skills")])];   // hosted: never this folder's private skills
   return SkillsExtension.load(mergedSkillFiles(roots), { cacheHint: { ttlMs: 60000, cacheScope: "private" } as never, onWarning: (w) => process.stderr.write(`[rm-mcp] skill: ${JSON.stringify(w)}\n`) });
 }

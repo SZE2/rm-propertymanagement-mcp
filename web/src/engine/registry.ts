@@ -153,7 +153,7 @@ function logMask(o: unknown): unknown {
   return typeof o === "bigint" ? Number(o) : o;
 }
 function callLog(ctx: Ctx, tool: string, args: Args, secs: number, err: boolean, chars: number, head: string, notRun: boolean) {
-  const p0 = process.env.RM_MCP_LOG, p = p0 === undefined ? path.join(ctx.dataDir, "local", "mcp_calls.jsonl") : p0;
+  const p0 = ctx.env.RM_MCP_LOG, p = p0 === undefined ? path.join(ctx.dataDir, "local", "mcp_calls.jsonl") : p0;
   if (["", "off", "0", "false"].includes(p.toLowerCase())) return;
   try {
     mkdirSync(path.dirname(path.resolve(p)), { recursive: true });
@@ -170,7 +170,7 @@ function callLog(ctx: Ctx, tool: string, args: Args, secs: number, err: boolean,
 // ---- pruning old saved files (out/ results with our stamp, out/files/ downloads) at most once a day per user
 const STAMPED = /_\d{8}-\d{6}(?:-\d+)?\.[A-Za-z0-9]+$/;
 export function pruneDownloads(ctx: Ctx, days0?: number): number {
-  let days = days0 ?? Number(process.env.RM_OUT_KEEP_DAYS ?? "14");
+  let days = days0 ?? Number(ctx.env.RM_OUT_KEEP_DAYS ?? "14");
   if (Number.isNaN(days)) days = 14;
   if (days <= 0) return 0;
   const cutoff = ctx.now().getTime() - days * 86400_000;

@@ -8,6 +8,7 @@ export type Ctx = {
   dataDir: string;         // out/ and local/ live here: the user's own folder when hosted, the repo locally
   outDir: string;          // saved results (RM_OUT overrides)
   hosted: boolean;
+  env: NodeJS.ProcessEnv;  // the settings (locally: the OS environment with .env on top)
   mask: boolean;           // RM_MASK_PII
   delivery: "auto" | "mcp" | "file";
   bigRows: number; sampleRows: number;
@@ -40,7 +41,7 @@ export function makeCtx(o: { root: string; dataDir?: string; hosted?: boolean; e
   const env = o.env ?? {}, hosted = Boolean(o.hosted), dataDir = o.dataDir ?? o.root, maxRows = envInt(env, "RM_MAX_ROWS", 5000);
   const dm = (env.RM_DELIVERY ?? "auto").trim().toLowerCase();
   return {
-    root: o.root, specDir: path.join(o.root, "spec"), dataDir, outDir: env.RM_OUT || path.join(dataDir, "out"), hosted,
+    env, root: o.root, specDir: path.join(o.root, "spec"), dataDir, outDir: env.RM_OUT || path.join(dataDir, "out"), hosted,
     mask: ["1", "true", "yes", "on"].includes((env.RM_MASK_PII ?? "").trim().toLowerCase()),
     delivery: hosted ? "mcp" : dm === "mcp" || dm === "file" ? dm : "auto",   // a hosted user never sees the server's disk
     bigRows: envInt(env, "RM_BIG_ROWS", 1000), sampleRows: envInt(env, "RM_SAMPLE_ROWS", 10),

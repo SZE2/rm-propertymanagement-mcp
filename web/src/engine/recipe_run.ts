@@ -237,7 +237,7 @@ async function reconcileRecipes(ctx: Ctx, rec: Record<string, any>, vals: Vals, 
 
 /** A bundle recipe: its parts run in parallel; one combined answer (scope, each part's headline, failed parts, the part outputs). */
 async function runBundle(ctx: Ctx, r: Recipe, vals: Vals, _show: unknown, t0: number): Promise<RecipeResult> {
-  const parts = r.request!.bundle as Record<string, any>[], deadline = Number(process.env.RM_DEADLINE ?? "50");
+  const parts = r.request!.bundle as Record<string, any>[], deadline = Number(ctx.env.RM_DEADLINE ?? "50");
   const one = async (part: Record<string, any>): Promise<RecipeResult> => {
     const p = Object.fromEntries(Object.entries(part.params ?? {}).map(([k, v]) => [k, fill(v, vals)]).filter(([, v]) => !blank(v)));
     const t1 = ctx.now().getTime(), label = part.label || part.recipe;

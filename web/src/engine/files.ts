@@ -276,7 +276,7 @@ async function downloadOne(ctx: Ctx, ref = "", url0 = "", mode0 = "auto", saveAs
   } catch (err) { rmEmpty(fp); if (err instanceof RmError) throw new ToolError(`${info}: ${err.message}`); throw err; }
   const out = [`${info} | ${r.size} bytes | ${r.headers.get("content-type") || "?"} | sha256 ${r.sha}`, fileLines(ctx, [fp]),
     // as before: hosted gets the link hint only; local gets where the file is and how long it is kept
-    ctx.hosted ? HOSTED_FILE_HINT + " " : `Cowork/Claude Code models can read it from this path; Desktop chat models cannot. It contains tenant data. Files in out/files/ are deleted after ${process.env.RM_OUT_KEEP_DAYS || "14"} days.`];
+    ctx.hosted ? HOSTED_FILE_HINT + " " : `Cowork/Claude Code models can read it from this path; Desktop chat models cannot. It contains tenant data. Files in out/files/ are deleted after ${ctx.env.RM_OUT_KEEP_DAYS || "14"} days.`];
   const fd = openSync(fp, "r"), head = Buffer.alloc(4); try { readSync(fd, head, 0, 4, 0); } finally { closeSync(fd); }
   if (isPdf(head) && returnText) out.push(PDF_NOTE);
   return out.join("\n");
