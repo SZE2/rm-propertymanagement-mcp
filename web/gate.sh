@@ -6,6 +6,8 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 cd "$ROOT/web"
 echo "== type check";        npx tsc --noEmit
 echo "== build table card";  node src/cards/build.mjs
+echo "== engine settings come from the user context only (process.env holds deployment secrets)"
+! grep -rnE "process\.env[.[]" src/engine src/tools || { echo "engine/tools read process.env"; exit 1; }
 echo "== web tests";         node --test test/*.test.ts > "$TMP/web.log" 2>&1 || { tail -40 "$TMP/web.log"; exit 1; }
 grep -E "^ℹ (pass|fail|skipped)" "$TMP/web.log"
 cd "$ROOT"

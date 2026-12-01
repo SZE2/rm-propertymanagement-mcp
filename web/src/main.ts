@@ -1,7 +1,7 @@
 // Hosted Rent Manager MCP (draft). /mcp needs an OAuth access token (or, on 127.0.0.1 only, the dev bearer).
 import http from "node:http";
 import path from "node:path";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { timingSafeEqual } from "node:crypto";
 import { toNodeHandler, toWebRequest } from "@modelcontextprotocol/node";
@@ -15,11 +15,7 @@ import { Sessions } from "./session.ts";
 import { Links, resolveDownload } from "./links.ts";
 import { companyGuide } from "./guide.ts";
 import { homePage } from "./home.ts";
-import { locationsText } from "./tools/locations.ts";
-import { enumValuesText } from "./tools/enums.ts";
-import { describeModelText } from "./tools/describe.ts";
-import { searchModelsText } from "./tools/search.ts";
-import { SessionExpired } from "./rm.ts";
+import { makeCtx, type Ctx } from "./engine/context.ts";
 import { readFileSync } from "node:fs";
 import { createReadStream } from "node:fs";
 
@@ -54,45 +50,38 @@ const rmFor = (company: string) => {
   if (!c) { c = new RmClient({ baseUrl: env.RM_BASE_URL || `https://${company}.api.rentmanager.com`, allow }); clients.set(company, c); }
   return c;
 };
-// the Python workers enforce the very same allowlist (one rule, one source)
 mkdirSync(dataRoot, { recursive: true, mode: 0o700 });
-const allowFile = path.join(dataRoot, "_get_allow.re");
-writeFileSync(allowFile, allow.source, { mode: 0o600 });
+
+// One engine context per signed-in user: their own folder, caches and Rent Manager session (token.json, read on every call so a
+// renewal takes effect at once). Settings: an EMPTY env, never this process's (it holds deployment secrets, and RM_OUT or
+// RM_MCP_LOG there would merge every user's files and call log). "" = the catalog (tool list only, no Rent Manager access).
+const ctxs = new Map<string, Ctx>();   // shortcut: kept until the user is gone (invite-only, few users); add idle eviction if sign-ups open
+const ctxFor = (user: string): Ctx => {
+  let c = ctxs.get(user);
+  if (c) return c;
+  if (!user) c = makeCtx({ root: ROOT, dataDir: path.join(dataRoot, "_catalog"), hosted: true, env: {} });
+  else {
+    const u = store.getUser(user), company = u?.company ?? (user === devUser ? defaultCompany : undefined), dir = userDir(dataRoot, user);
+    const rmBase = env.RM_BASE_URL || (company ? `https://${company}.api.rentmanager.com` : undefined);
+    c = makeCtx({ root: ROOT, dataDir: dir, hosted: true, env: {}, rmBase, userLocation: u?.location || (user === devUser ? env.RM_LOCATION : undefined) || undefined,
+      rmGet: async (p, params, o) => {
+        if (!company) throw new Error("not signed in to a Rent Manager company");
+        let token = "";
+        try { token = JSON.parse(readFileSync(path.join(dir, "token.json"), "utf8")).token ?? ""; } catch { /* none yet: Rent Manager answers 401 -> renewal */ }
+        const loc = o.location === undefined ? c!.userLocation : o.location || undefined;
+        const r = await rmFor(company).get(p, token, { params, timeoutMs: o.timeoutMs, location: loc, text: !o.bytes, bytes: o.bytes, rawQuery: o.rawQuery });
+        return o.bytes ? { status: r.status, headers: r.headers, text: "", bytes: r.body as Uint8Array } : { status: r.status, headers: r.headers, text: r.body as string };
+      } });
+  }
+  ctxs.set(user, c);
+  return c;
+};
 
 const sessions = new Sessions({ store, sealer, rmFor, dataRoot });
 const links = new Links(env.RM_WEB_KEY ?? "", origin);
 const app = await createApp({
-  root: ROOT, python: env.PYTHON ?? "python3", company: defaultCompany ?? "catalog", baseUrl: env.RM_BASE_URL, dataRoot, allowFile,
-  timeoutMs: Number(env.RM_WEB_CALL_TIMEOUT_MS ?? 300_000), maxWorkers: Number(env.RM_WEB_MAX_WORKERS ?? 20),
-  idleMs: Number(env.RM_WEB_IDLE_MS ?? 15 * 60_000), location: env.RM_LOCATION,
-  locationOf: (key) => store.getUser(key)?.location || undefined, companyOf: (key) => store.getUser(key)?.company, sessions,
-  links,
-  native: {
-    enum_values: async (_userId, args) => {   // offline: the API structure only
-      const t = typeof args.name === "string" ? enumValuesText(path.join(ROOT, "spec"), args.name) : null;
-      return t === null ? null : { content: [{ type: "text", text: t }] };
-    },
-    search_models: async (_userId, args) => {   // offline: index, concepts, recipes
-      const t = searchModelsText(path.join(ROOT, "spec"), args);
-      return t === null ? null : { content: [{ type: "text", text: t }] };
-    },
-    describe_model: async (_userId, args) => {   // offline too; extra arguments (location) fall back to the engine
-      const t = describeModelText(path.join(ROOT, "spec"), args);
-      return t === null ? null : { content: [{ type: "text", text: t }] };
-    },
-    // ported tools run here with the user's own session token; an ended session answers like the engine, so renewal works the same
-    locations: async (userId) => {
-      const u = store.getUser(userId);
-      if (!u) return null;
-      let token = "";
-      try { token = JSON.parse(readFileSync(path.join(userDir(dataRoot, userId), "token.json"), "utf8")).token; } catch { /* none yet */ }
-      try { return { content: [{ type: "text", text: await locationsText(rmFor(u.company), token, u.location) }] }; }
-      catch (e) {
-        const msg = e instanceof SessionExpired ? `ERROR: ${e.message}` : `ERROR: ${(e as Error).message}`;
-        return { content: [{ type: "text", text: msg }], isError: true };
-      }
-    },
-  },
+  root: ROOT, dataRoot, ctxFor, sessions, links,
+  maxCalls: Number(env.RM_WEB_MAX_CALLS ?? 6), callTimeoutMs: Number(env.RM_WEB_CALL_TIMEOUT_MS ?? 300_000),
   guide: (userId, topic) => {
     const u = store.getUser(userId);
     return companyGuide(guidesDir, u?.company ?? (userId === devUser ? defaultCompany : undefined), u?.location ?? (userId === devUser ? env.RM_LOCATION : undefined), topic);
@@ -103,8 +92,8 @@ const app = await createApp({
   },
   reloginUrl: (userId) => `${origin}/relogin?t=${store.createRelogin(userId)}`,
 });
-// A user whose last grant ended: their stored login is already cleared by the store; stop the worker, delete the folder.
-store.onUserGone = (ids) => { for (const id of ids) { sessions.forget(id); app.pool.drop(id); rmSync(userDir(dataRoot, id), { recursive: true, force: true }); } };
+// A user whose last grant ended: their stored login is already cleared by the store; drop their context, delete the folder.
+store.onUserGone = (ids) => { for (const id of ids) { sessions.forget(id); ctxs.delete(id); rmSync(userDir(dataRoot, id), { recursive: true, force: true }); } };
 const sweeper = setInterval(() => store.sweep(), 10 * 60_000); sweeper.unref();
 const mcp = toNodeHandler(app.handler);
 // Invite-only unless RM_WEB_OPEN_SIGNUP=1: RM_WEB_ALLOWED_USERS lists "company/username" pairs (empty = nobody yet).

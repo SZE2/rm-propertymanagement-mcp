@@ -24,7 +24,7 @@ function mergedSkillFiles(roots: string[]): SkillFiles {
 }
 
 /** The guides: skills/ always; local/skills/ (one installation's own) only when running locally. RM_MCP_SKILLS=0 turns them off. */
-export async function loadSkillCatalog(root: string, hosted: boolean, env: NodeJS.ProcessEnv = process.env): Promise<SkillCatalog | null> {
+export async function loadSkillCatalog(root: string, hosted: boolean, env: NodeJS.ProcessEnv): Promise<SkillCatalog | null> {
   if (env.RM_MCP_SKILLS === "0") return null;
   const roots = [path.join(root, "skills"), ...(hosted ? [] : [path.join(root, "local", "skills")])];   // hosted: never this folder's private skills
   return SkillsExtension.load(mergedSkillFiles(roots), { cacheHint: { ttlMs: 60000, cacheScope: "private" } as never, onWarning: (w) => process.stderr.write(`[rm-mcp] skill: ${JSON.stringify(w)}\n`) });
@@ -36,8 +36,8 @@ export function instructions(skills: SkillCatalog | null, limit = 25): string {
 }
 
 /** The MCP server for one user context (local: the process; hosted: the signed-in user). */
-export function buildServer(ctx: () => Ctx | Promise<Ctx>, skills: SkillCatalog | null): McpServer {
-  const mcp = new McpServer({ name: "rentmanager-readonly", version: VERSION }, { capabilities: { tools: { listChanged: false } }, instructions: instructions(skills) });
+export function buildServer(ctx: () => Ctx | Promise<Ctx>, skills: SkillCatalog | null, extraCaps: Record<string, unknown> = {}): McpServer {
+  const mcp = new McpServer({ name: "rentmanager-readonly", version: VERSION }, { capabilities: { tools: { listChanged: false }, ...extraCaps }, instructions: instructions(skills) });
   mcp.server.setRequestHandler("tools/list", async () => ({ tools: toolList(await ctx()) as never }));
   mcp.server.setRequestHandler("tools/call", async (req) => (await toolsCall(await ctx(), req.params.name, (req.params.arguments ?? {}) as never)) as never);
   if (skills) { skills.attach(mcp); mcp.server.setRequestHandler("resources/list", async () => ({ resources: [] })); }

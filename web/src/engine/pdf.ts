@@ -96,7 +96,10 @@ async function reportPdf(ctx: Ctx, rep: Report, properties0: Cell, parameters: C
     const t1 = ctx.now().getTime();
     let data: Uint8Array;
     try { data = await fetchReportPdf(ctx, rep, p); }
-    catch (e) { if (e instanceof ToolError) return [`${label}: FAILED - ${e.message} (${secs(t1)}s)`, false]; throw e; }
+    catch (e) {   // an ended session is the whole call's error, so the hosted server renews it and retries (server.py made it a FAILED line)
+      if (e instanceof ToolError && !e.message.includes("RM_SESSION_EXPIRED")) return [`${label}: FAILED - ${e.message} (${secs(t1)}s)`, false];
+      throw e;
+    }
     const fp = saveBytes(ctx, `${saveAs || rep.name}_${short}`, data);
     return [`${label}: saved (${fixed(data.length / 1024, 0)} KB, ${secs(t1)}s)\n${fileLines(ctx, [fp], false)}`, true];
   };

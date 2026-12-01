@@ -135,7 +135,8 @@ export async function toolsCall(ctx: Ctx, name: string, args: Args = {}): Promis
   catch (e) {
     if (e instanceof NotRun) { text = `NOT RUN: ${e.message}`; notRun = true; }
     else if (e instanceof ToolError) { text = `ERROR: ${e.message}`; err = true; }
-    else { process.stderr.write(`${(e as Error).stack ?? e}\n`); text = `ERROR (internal): ${(e as Error).name}: ${(e as Error).message}`; err = true; }
+    else { if (!ctx.hosted) process.stderr.write(`${(e as Error).stack ?? e}\n`); text =   // hosted: never to the logs (an error can hold tenant data)
+      `ERROR (internal): ${(e as Error).name}: ${(e as Error).message}`; err = true; }
   }
   const secs = (ctx.now().getTime() - t0) / 1000;
   process.stderr.write(`[rm-mcp] ${name} ${secs.toFixed(2)}s${err ? " ERR" : notRun ? " NOT RUN" : ""}\n`);   // stderr only: stdout carries the protocol
