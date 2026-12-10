@@ -7,6 +7,8 @@ On 2026-10-19 the public git history was reset to start at 0.10.0-beta. The entr
 
 ## [Unreleased]
 
+- Added (hosted): sign-in by emailed code. Operators save Rent Manager logins as `RM_SHARED_<NAME>` and list who may use each in `RM_SHARED_<NAME>_EMAILS`; a listed person gets a one-time code by email (Resend) and is connected with that login without ever seeing its password. Each email is its own user; `/admin/users` shows who is connected, from which app and when. Removing or moving an email ends its connections at the next deploy. See docs/HOSTING.md, "Sign-in by email".
+
 ## [0.21.1-beta] - 2026-12-01
 
 - Changed (hosted): each user's property list is kept 7 days instead of 15 minutes (one Rent Manager read per user per week instead of one per busy 15 minutes). A property added or renamed in Rent Manager can take up to that long to be found by name; its ID always works.

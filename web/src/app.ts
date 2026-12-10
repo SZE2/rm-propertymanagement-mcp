@@ -97,7 +97,10 @@ const text = (t: string) => ({ content: [{ type: "text", text: t }], isError: tr
 const SIGN_IN_AGAIN = "Your Rent Manager sign-in no longer works (the password was changed, or access was removed). " +
   "Disconnect this app and connect it again to sign in with your current Rent Manager password.";
 const UNAVAILABLE = "Rent Manager could not be reached to renew your session. Try again in a minute.";
-const renewalError = (r: Renewal) => (r === "invalid" ? text(SIGN_IN_AGAIN) : text(UNAVAILABLE));
+const RENEWAL_ERRORS: Partial<Record<Renewal, string>> = { invalid: SIGN_IN_AGAIN,
+  refused: "Rent Manager refused the shared login your administrator assigned to your email. Ask the administrator to check it.",
+  ended: "Your access to this server was removed. Ask the administrator if you still need it." };
+const renewalError = (r: Renewal) => text(RENEWAL_ERRORS[r] ?? UNAVAILABLE);
 const expired = (r: Json) => r.isError === true && JSON.stringify(r.content ?? "").includes("RM_SESSION_EXPIRED");
 
 const BUSY = "The server is busy answering other requests. Try again in a minute.";

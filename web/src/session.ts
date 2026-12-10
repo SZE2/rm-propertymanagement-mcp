@@ -5,19 +5,22 @@
 import type { OAuthStore } from "./oauth.ts";
 import { LoginRejected, type RmFor } from "./rm.ts";
 import type { Sealer } from "./seal.ts";
-import { writeSessionToken } from "./signin.ts";
+import { writeSessionToken, type SignInOptions } from "./signin.ts";
+import { parseEmailIdentity } from "./email_login.ts";
 
 export const IDLE_RENEW_MS = 13 * 60_000;   // Rent Manager's idle limit is ~15 min
-export type Renewal = "ok" | "invalid" | "unavailable";
+// refused: the shared login of an email user was refused by Rent Manager (the operator must fix it); ended: that user was removed
+export type Renewal = "ok" | "invalid" | "unavailable" | "refused" | "ended";
 
 export class Sessions {
   private lastOk = new Map<string, number>();
   private inflight = new Map<string, Promise<Renewal>>();
   private store: OAuthStore; private sealer: Sealer; private rmFor: RmFor; private dataRoot: string;
+  private emailLogin?: Pick<NonNullable<SignInOptions["emailLogin"]>, "loginFor" | "rejected">;
   logins = 0;   // for tests and the status page: how often we had to log in again
 
-  constructor(o: { store: OAuthStore; sealer: Sealer; rmFor: RmFor; dataRoot: string }) {
-    this.store = o.store; this.sealer = o.sealer; this.rmFor = o.rmFor; this.dataRoot = o.dataRoot;
+  constructor(o: { store: OAuthStore; sealer: Sealer; rmFor: RmFor; dataRoot: string; emailLogin?: Sessions["emailLogin"] }) {
+    this.store = o.store; this.sealer = o.sealer; this.rmFor = o.rmFor; this.dataRoot = o.dataRoot; this.emailLogin = o.emailLogin;
   }
 
   /** The session token was just written (sign-in) or a call just succeeded with it. */
@@ -42,9 +45,15 @@ export class Sessions {
 
   private async doRenew(userId: string): Promise<Renewal> {
     const u = this.store.getUser(userId);
+    // An email user renews with the shared login the deployment assigns them now (a new password takes effect on redeploy).
+    // Never "invalid" for them: that path offers a Rent Manager password page they have no password for.
+    const id = u ? parseEmailIdentity(u.rmUserId) : null, shared = id ? this.emailLogin?.loginFor(id.email) : undefined;
+    if (id && (!u!.cred || shared?.name !== id.name || shared.company !== u!.company)) { this.endGrant(userId); return "ended"; }   // removed or reassigned
     if (!u?.cred) return this.invalid(userId);
+    if (shared && this.emailLogin!.rejected.has(shared.name)) return "refused";
     let login: { username: string; password: string };
-    try { login = this.sealer.open(userId, u.cred); } catch { return this.invalid(userId); }   // key changed or record damaged
+    if (shared) login = shared;
+    else try { login = this.sealer.open(userId, u.cred); } catch { return this.invalid(userId); }   // key changed or record damaged
     try {
       const token = await this.rmFor(u.company).login(login.username, login.password);
       this.logins++;
@@ -52,7 +61,11 @@ export class Sessions {
       this.touch(userId);
       return "ok";
     } catch (e) {
-      return e instanceof LoginRejected ? this.invalid(userId) : "unavailable";
+      if (!(e instanceof LoginRejected)) return "unavailable";
+      if (!shared) return this.invalid(userId);
+      this.emailLogin!.rejected.add(shared.name);   // until restart: one failed login, not one per person (Rent Manager lockout)
+      console.error(`session: Rent Manager refused shared login ${shared.name}; fix RM_SHARED_${shared.name} and redeploy`);
+      return "refused";
     }
   }
 

@@ -37,8 +37,11 @@ Set these as **secrets** in your host. Never put them in the repo or the image.
 | `RM_WEB_KEY` | yes | 32 random bytes, base64 (`openssl rand -base64 32`). Encrypts the stored logins. The server refuses to start without it. Changing it signs everyone out. |
 | `RM_WEB_ALLOWED_USERS` | yes, for invite-only | Who may sign in: `company/username` pairs, comma-separated, case-insensitive. Empty means nobody. |
 | `RM_WEB_OPEN_SIGNUP` | no | `1` lets anyone with a valid Rent Manager login sign in (instead of the list above). |
+| `RM_SHARED_<NAME>` | no | A saved Rent Manager login for sign-in by emailed code (below): `company/username/password` (the password may contain any character). |
+| `RM_SHARED_<NAME>_EMAILS` | with the above | Who may use that login: email addresses, comma-separated. No list set means this route is off. |
+| `RESEND_API_KEY`, `MAIL_FROM` | with the above | A sending-only Resend API key, and the sender (`Name <address>` on a domain verified in Resend). |
 | `RM_COMPANY` | no | Pre-fills the company code on the sign-in page. |
-| `RM_WEB_ADMIN_TOKEN` | no | 32+ random characters. Turns on `/admin/feedback` (send `Authorization: Bearer <token>`). Without it that page does not exist. |
+| `RM_WEB_ADMIN_TOKEN` | no | 32+ random characters. Turns on `/admin/feedback` and `/admin/users` (send `Authorization: Bearer <token>`). Without it those pages do not exist. |
 | `RM_WEB_GUIDES` | no | Folder of company guides (default `/data/guides`). See WEB.md, "Company guides". |
 | `RM_WEB_MAX_CALLS` | no | Tool calls running at once (default 6; each user's calls run one at a time). Lower it on a small container. |
 | `RM_WEB_CALL_TIMEOUT_MS` | no | After this many milliseconds a call answers "did not answer" (default 300000). |
@@ -51,6 +54,29 @@ Health check: `GET /health`.
    `docker build`).
 2. Mount the volume at `/data`.
 3. After the deploy: `/health` answers 200, and `/mcp` without a sign-in answers 401 with a `WWW-Authenticate` header.
+
+### Sign-in by email (people without their own Rent Manager login)
+Set an email list and the sign-in page also offers "Sign in with your email". A listed person types their address, gets a
+6-digit code by email (valid 10 minutes, 5 tries, single use) and is connected with the saved login whose list holds their address.
+Any number of saved logins, each with its own list (`NAME`: capital letters, digits, `_`; an address may be in one list only):
+```
+RM_SHARED_VIEWERS         = company/username/password
+RM_SHARED_VIEWERS_EMAILS  = sam@example.com, lee@example.com
+RM_SHARED_MANAGERS        = company/username/password
+RM_SHARED_MANAGERS_EMAILS = pat@example.com
+```
+- Nobody types or sees the shared password, and it is never stored in the database: only in these variables. A new password
+  takes effect on the next deploy.
+- Each email is its own user (own session, folder and connections), so `/admin/users` shows who is connected and from which app.
+  Rent Manager itself sees only the shared login.
+- Adding someone: add their address to a list and deploy. Removing someone, or moving them to another list: change the lists and
+  deploy; their connections end at start-up. A list naming a login that is not set stops the start (the log names the variable).
+- The page answers the same for listed and unlisted addresses; only listed ones get mail. At most 3 codes per address per 15
+  minutes and 20 a day in all (the mail account's daily quota may be shared with other services).
+- If Rent Manager refuses a shared login, the server stops using it until the next deploy (one failed login, not one per person,
+  so the account is not locked) and the log says which `RM_SHARED_<NAME>` to fix.
+- **Keep the shared login out of `RM_WEB_ALLOWED_USERS`** (and `RM_WEB_OPEN_SIGNUP` off). Otherwise anyone who knows its password
+  can skip the email list through the Rent Manager route.
 
 ## 6. Connect a chat app
 Give users the URL `<RM_WEB_PUBLIC_URL>/mcp`.

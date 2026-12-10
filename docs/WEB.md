@@ -75,6 +75,12 @@ and a user's identity is company + Rent Manager user id + location: the same use
 stored login, folder and engine context. Sign-in is invite-only: `RM_WEB_ALLOWED_USERS` lists `company/username` pairs (case-insensitive;
 empty = nobody), everyone else is told to contact the administrator before Rent Manager is asked. `RM_WEB_OPEN_SIGNUP=1` lets
 anyone with a valid Rent Manager login sign in.
+Sign-in by email (`RM_SHARED_<NAME>_EMAILS`, see HOSTING.md): a listed person proves they own their address with a one-time code
+(in memory, HMAC only, 10 minutes, 5 tries, single use; the same answer whether or not the address is listed, and the mail is
+sent after the answer) and uses the shared login the operator assigned (`RM_SHARED_<NAME>`, deployment variables only). Their
+identity is `email:<address>|<NAME>` (Rent Manager ids are digits, so no collision); the stored record is a sealed marker without
+the password, and renewal reads the login from the variables. A removed or reassigned email is revoked at start-up; a shared
+login Rent Manager refuses is not tried again until restart, and its users never get the Rent Manager re-login page.
 
 Session renewal (built): before a tool call, a session idle for 13 minutes or more (or of unknown age after a restart) is renewed
 with the stored login; a call that still reports `RM_SESSION_EXPIRED` renews once and is retried once. Parallel calls of one user
@@ -147,6 +153,7 @@ names the test or probe that proves it.
 | Per-user scoping: results, files, sessions, engine contexts; the server's own `RM_OUT` / `RM_MCP_LOG` never apply | `isolation.test` (two users) |
 | Read-only: one allowlist (GET documented reads + the login POST), no override headers, one client (`rm.ts`) | `rm.test`, live runs with the allowlist enforced |
 | Every tool `readOnlyHint: true` | `server.test` |
+| Sign-in by email: same answer for listed and unlisted addresses, codes bound to the address, single use, burned after 5 tries; shared password never in the database; refused shared login tried once; removal revokes at start-up; bad setup stops the start without naming an email | `email.test` |
 | Company code typed by the user, letters/digits/dashes only (part of a hostname), part of the identity; invite-only allowlist | `signin.test` "company code", "two companies"; `limits.test` "invite-only" |
 | Login only through the OAuth page or a user-bound single-use URL-mode link; never a form elicitation or the chat | `relogin.test` |
 | A stored login that stopped working asks for sign-in again (link or 401), never crashes | `session.test`, `relogin.test` |

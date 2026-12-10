@@ -9,14 +9,20 @@ import type { OAuthStore } from "./oauth.ts";
 import { LoginRejected, COMPANY_RE, type RmFor } from "./rm.ts";
 import type { Sealer } from "./seal.ts";
 import { userDir } from "./app.ts";
+import { CodeBook, emailIdentity, normEmail, type SharedLogin } from "./email_login.ts";
 
 export interface SignInOptions {
   oauth: OAuthHttp; store: OAuthStore; rmFor: RmFor; sealer: Sealer; dataRoot: string; secureCookies: boolean;
   defaultCompany?: string;      // pre-fills the company field (RM_COMPANY); each user types their own company code
   onSignedIn?: (userId: string) => void;
   allowedUsers?: Set<string>;   // lower-cased "company/username" pairs that may sign in; absent = open sign-up (RM_WEB_OPEN_SIGNUP=1)
+  // Sign-in by emailed code (RM_SHARED_<NAME>_EMAILS): the shared login assigned to each listed address, and the code sender.
+  // `rejected` holds shared logins Rent Manager refused; shared with Sessions and kept until restart, so a wrong password in the
+  // deployment's variables costs one failed Rent Manager login, not one per person (Rent Manager locks a user out after a few).
+  emailLogin?: { loginFor: (email: string) => SharedLogin | undefined; send: (to: string, code: string) => void; rejected: Set<string> };
 }
 
+type Authorized = Extract<ReturnType<OAuthHttp["checkAuthorize"]>, { kind: "ok" }>;
 const OAUTH_FIELDS = ["client_id", "redirect_uri", "response_type", "state", "code_challenge", "code_challenge_method", "resource"];
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const eq = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
@@ -44,6 +50,9 @@ export class SignIn {
   private perIp = new Limiter(20, 15 * 60_000);       // attempts per address
   private perUser = new Limiter(5, 15 * 60_000);      // failed attempts per username: well under any Rent Manager lockout
   private perUserDay = new Limiter(10, 24 * 3600_000); // and at most 10 a day, so nobody can keep a real account near its lockout
+  private codes = new CodeBook();
+  private sendsPerEmail = new Limiter(3, 15 * 60_000); // codes sent to one address
+  private sendsPerDay = new Limiter(20, 24 * 3600_000); // all codes: the mail account's daily quota is shared with other services
   constructor(o: SignInOptions) { this.o = o; }
 
   private headers(csrf?: string, cookiePath = "/oauth/authorize"): Record<string, string> {
@@ -68,21 +77,36 @@ button:focus-visible,input:focus-visible{outline:3px solid #f5a623;outline-offse
 </style></head><body><main>${body}</main></body></html>`, { status, headers: this.headers(csrf, cookiePath) });
   }
 
-  private form(fields: Record<string, string>, clientName: string, error = "", username = "", location = "", company = this.o.defaultCompany ?? "") {
+  /** The OAuth request carried through every step as hidden fields, plus a fresh CSRF token (also set as the cookie). */
+  private carried(fields: Record<string, string>) {
+    const csrf = randomBytes(24).toString("base64url");
+    const hidden = OAUTH_FIELDS.filter((k) => fields[k]).map((k) => `<input type="hidden" name="${k}" value="${esc(fields[k])}">`).join("")
+      + `<input type="hidden" name="csrf" value="${csrf}">`;
+    return { csrf, hidden };
+  }
+
+  private form(fields: Record<string, string>, clientName: string, error = "", username = "", location = "", company = this.o.defaultCompany ?? "", emailError = "") {
     let returnHost = "";
     try { returnHost = new URL(fields.redirect_uri).host; } catch { /* checked before */ }
-    const csrf = randomBytes(24).toString("base64url");
-    const hidden = OAUTH_FIELDS.filter((k) => fields[k]).map((k) => `<input type="hidden" name="${k}" value="${esc(fields[k])}">`).join("");
-    return this.page(error ? 401 : 200, "Sign in to Rent Manager", `<h1>Sign in to Rent Manager</h1>
-<p><strong>${esc(clientName)}</strong> wants to read your Rent Manager data as you.
+    const { csrf, hidden } = this.carried(fields);
+    const byEmail = this.o.emailLogin ? `<h2>Sign in with your email</h2>
+<p class="note">If your administrator added your email address, you get a one-time code by email. No Rent Manager password needed.</p>
+${emailError ? `<p class="err" role="alert">${esc(emailError)}</p>` : ""}
+<form method="post" action="/oauth/authorize">${hidden}<input type="hidden" name="step" value="email">
+<label for="e">Email address</label><input id="e" name="email" type="email" required autocomplete="email" maxlength="254">
+<button type="submit">Send me a code</button></form>
+<h2>Or sign in with a Rent Manager login</h2>` : "";
+    return this.page(error || emailError ? 401 : 200, "Sign in to Rent Manager", `<h1>Sign in to Rent Manager</h1>
+<p><strong>${esc(clientName)}</strong> wants to read Rent Manager data for you.
 You will be sent back to <strong>${esc(returnHost)}</strong>.</p>
+${byEmail}
 <p class="note">This server is <strong>read-only</strong>: it can look at data, never change it. You will see only what your Rent Manager login may see.
 Your password is stored encrypted on this server so it can renew your Rent Manager session; it is never shown to the AI.
 Disconnecting the app deletes it.</p>
 <p class="tip"><strong>Safer:</strong> sign in with a separate Rent Manager user that has <strong>View-only</strong> rights and API access, not your everyday or admin login.
 Your Rent Manager administrator can create one (Rent Manager's guide: "API Enabled User Account Setup").</p>
 ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ""}
-<form method="post" action="/oauth/authorize" autocomplete="on">${hidden}<input type="hidden" name="csrf" value="${csrf}">
+<form method="post" action="/oauth/authorize" autocomplete="on">${hidden}
 <label for="c">Company code <span class="note">(the <em>company</em> in company.api.rentmanager.com)</span></label><input id="c" name="company" required autocomplete="organization" maxlength="63" pattern="[A-Za-z0-9-]+" value="${esc(company)}">
 <label for="u">Rent Manager username</label><input id="u" name="username" required autocomplete="username" maxlength="100" value="${esc(username)}">
 <label for="p">Password</label><input id="p" name="password" type="password" required autocomplete="current-password" maxlength="200">
@@ -187,6 +211,8 @@ ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ""}
     if (c.kind === "page_error") return this.page(400, "Cannot connect", `<h1>Cannot connect</h1><p>${esc(c.message)}</p>`);
     if (c.kind === "redirect_error") return new Response(null, { status: 303, headers: { location: c.location, "cache-control": "no-store" } });
     const fields = Object.fromEntries(OAUTH_FIELDS.map((k) => [k, f(k)]));
+    const step = f("step");
+    if (this.o.emailLogin && (step === "email" || step === "code")) return this.submitEmail(step, f, fields, c, ip);
     const username = f("username").trim(), password = f("password"), location = f("location").trim(), company = f("company").trim().toLowerCase();
     const again = (msg: string) => this.form(fields, c.client.name, msg, username, location, company);
     if (!COMPANY_RE.test(company)) return again("Enter your company code: letters, digits and dashes only (the company in company.api.rentmanager.com).");
@@ -221,5 +247,52 @@ ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ""}
     } catch {
       return again("Rent Manager could not be reached. Try again in a minute.");
     }
+  }
+
+  // ---- sign-in by emailed code: step "email" sends a code, step "code" checks it, then the assigned shared login is used
+  private codeForm(fields: Record<string, string>, email: string, error = "") {
+    const { csrf, hidden } = this.carried(fields);
+    return this.page(error ? 401 : 200, "Enter your sign-in code", `<h1>Enter your sign-in code</h1>
+<p>If <strong>${esc(email)}</strong> may use this server, a 6-digit code is on its way to it. The code works for 10 minutes.</p>
+${error ? `<p class="err" role="alert">${esc(error)}</p>` : ""}
+<form method="post" action="/oauth/authorize">${hidden}<input type="hidden" name="step" value="code"><input type="hidden" name="email" value="${esc(email)}">
+<label for="k">Code</label><input id="k" name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
+<button type="submit">Sign in and connect</button></form>
+<form method="post" action="/oauth/authorize">${hidden}<input type="hidden" name="step" value="email"><input type="hidden" name="email" value="${esc(email)}">
+<button type="submit">Send a new code</button></form>`, csrf);
+  }
+
+  private async submitEmail(step: string, f: (k: string) => string, fields: Record<string, string>, c: Authorized, ip: string): Promise<Response> {
+    const el = this.o.emailLogin!;
+    const email = normEmail(f("email"));
+    const again = (msg: string) => this.form(fields, c.client.name, "", "", "", undefined, msg);
+    if (!email) return again("Enter a valid email address.");
+    if (this.perIp.over(ip)) return step === "code" ? this.codeForm(fields, email, "Too many attempts. Wait and try again later.") : again("Too many attempts. Wait and try again later.");
+    this.perIp.add(ip);
+    if (step === "email") {
+      // The same answer whether or not the address is listed, and the mail is sent without waiting: nothing tells who is listed.
+      // The code goes to the address as listed (same normalized form), never to anything else the form carried.
+      if (el.loginFor(email) && !this.sendsPerEmail.over(email) && !this.sendsPerDay.over("all")) {
+        this.sendsPerEmail.add(email); this.sendsPerDay.add("all");
+        el.send(email, this.codes.issue(email));
+      }
+      return this.codeForm(fields, email);
+    }
+    const login = this.codes.check(email, f("code").trim()) ? el.loginFor(email) : undefined;
+    if (!login) return this.codeForm(fields, email, "That code is wrong or has expired. Use the newest email, or send a new code.");
+    const refused = () => this.page(503, "Cannot sign in", "<h1>Cannot sign in</h1><p>Rent Manager refused the login your administrator assigned to this email. Ask the administrator to check it.</p>");
+    if (el.rejected.has(login.name)) return refused();
+    let token: string;
+    try { token = await this.o.rmFor(login.company).login(login.username, login.password); } catch (e) {
+      if (e instanceof LoginRejected) { el.rejected.add(login.name); console.error(`email sign-in: Rent Manager refused shared login ${login.name}; fix RM_SHARED_${login.name} and redeploy`); return refused(); }
+      return again("Rent Manager could not be reached. Try again in a minute.");
+    }
+    const userId = this.o.store.upsertUser({ company: login.company, rmUserId: emailIdentity(email, login.name), location: "", username: email });
+    // a marker only: Sessions renews with the login in the deployment's variables, so the password is never in the database
+    this.o.store.setCred(userId, this.o.sealer.seal(userId, { username: `shared:${login.name}`, password: "" }));
+    writeSessionToken(this.o.dataRoot, userId, token);
+    this.o.onSignedIn?.(userId);
+    const code = this.o.store.createCode({ clientId: c.client.id, redirectUri: c.redirectUri, challenge: c.challenge, resource: this.o.oauth.resource, userId });
+    return new Response(null, { status: 303, headers: { location: this.o.oauth.redirect(c.redirectUri, { code, state: c.state }), "cache-control": "no-store" } });
   }
 }

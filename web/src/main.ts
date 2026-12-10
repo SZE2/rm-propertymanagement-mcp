@@ -15,6 +15,7 @@ import { Sessions } from "./session.ts";
 import { Links, resolveDownload } from "./links.ts";
 import { companyGuide } from "./guide.ts";
 import { homePage } from "./home.ts";
+import { parseEmailLogins, parseEmailIdentity, resendMailer } from "./email_login.ts";
 import { makeCtx, type Ctx } from "./engine/context.ts";
 import { readFileSync } from "node:fs";
 import { createReadStream } from "node:fs";
@@ -77,7 +78,14 @@ const ctxFor = (user: string): Ctx => {
   return c;
 };
 
-const sessions = new Sessions({ store, sealer, rmFor, dataRoot });
+// Sign-in by emailed code (RM_SHARED_<NAME>_EMAILS): read once here, like every setting; a change needs a redeploy.
+// RM_WEB_MAIL_URL: tests only (a fake mail API).
+const emailLogins = parseEmailLogins(env);
+const mail = emailLogins && resendMailer(env.RESEND_API_KEY!, env.MAIL_FROM!, env.RM_WEB_MAIL_URL || undefined);
+const emailLogin = emailLogins && { loginFor: (e: string) => emailLogins.get(e), rejected: new Set<string>(),
+  send: (to: string, code: string) => void mail!(to, `Your sign-in code: ${code}`,
+    `Your code to connect the Rent Manager (read-only) assistant at ${origin}: ${code}\n\nIt works for 10 minutes. If you did not ask for it, ignore this email.`) };
+const sessions = new Sessions({ store, sealer, rmFor, dataRoot, emailLogin });
 const links = new Links(env.RM_WEB_KEY ?? "", origin);
 const app = await createApp({
   root: ROOT, dataRoot, ctxFor, sessions, links,
@@ -95,11 +103,16 @@ const app = await createApp({
 // A user whose last grant ended: their stored login is already cleared by the store; drop their context, delete the folder.
 store.onUserGone = (ids) => { for (const id of ids) { sessions.forget(id); ctxs.delete(id); rmSync(userDir(dataRoot, id), { recursive: true, force: true }); } };
 const sweeper = setInterval(() => store.sweep(), 10 * 60_000); sweeper.unref();
+// An email removed from its list, or moved to another login, loses its connections now (refresh tokens live 90 days).
+for (const u of store.emailUsers()) {
+  const id = parseEmailIdentity(u.rmUserId), l = id && emailLogins?.get(id.email);
+  if (!l || l.name !== id!.name || l.company !== u.company) store.revokeUser(u.id);
+}
 const mcp = toNodeHandler(app.handler);
 // Invite-only unless RM_WEB_OPEN_SIGNUP=1: RM_WEB_ALLOWED_USERS lists "company/username" pairs (empty = nobody yet).
 const allowedUsers = env.RM_WEB_OPEN_SIGNUP === "1" ? undefined
   : new Set((env.RM_WEB_ALLOWED_USERS ?? "").split(",").map((u) => u.trim().toLowerCase()).filter(Boolean));
-const signin = new SignIn({ oauth, store, rmFor, sealer, defaultCompany, dataRoot, secureCookies: origin.startsWith("https://"), onSignedIn: (id) => sessions.touch(id), allowedUsers });
+const signin = new SignIn({ oauth, store, rmFor, sealer, defaultCompany, dataRoot, secureCookies: origin.startsWith("https://"), onSignedIn: (id) => sessions.touch(id), allowedUsers, emailLogin });
 // Behind Railway's proxy every request comes from the proxy: take the client address it appended (right-most X-Forwarded-For).
 // Only when RM_WEB_TRUST_PROXY=1; otherwise a client could pick its own address and escape the limits.
 const trustProxy = env.RM_WEB_TRUST_PROXY === "1";
@@ -123,7 +136,7 @@ async function send(res: http.ServerResponse, r: Response) {
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", origin);
-    if (url.pathname === "/" && req.method === "GET") { await send(res, homePage(origin, !!allowedUsers)); return; }
+    if (url.pathname === "/" && req.method === "GET") { await send(res, homePage(origin, !!allowedUsers, !!emailLogin)); return; }
     if (url.pathname === "/health") { res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true })); return; }
     if (url.pathname === "/mcp") {
       if (devOk(req)) { (req as { auth?: unknown }).auth = { token: "dev", clientId: "dev", scopes: [], extra: { user: devUser, dev: true } }; await mcp(req, res); return; }
@@ -150,6 +163,15 @@ const server = http.createServer(async (req, res) => {
       if ((env.RM_WEB_ADMIN_TOKEN ?? "").length < 32 || got.length !== want.length || !timingSafeEqual(got, want)) { res.writeHead(404).end(); return; }
       const since = Number(url.searchParams.get("since") ?? 0) || 0;
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(store.listFeedback(since)));
+      return;
+    }
+    if (url.pathname === "/admin/users" && req.method === "GET") {   // operator only, same token: who is connected, from which app
+      const want = Buffer.from(`Bearer ${env.RM_WEB_ADMIN_TOKEN ?? ""}`), got = Buffer.from(String(req.headers.authorization ?? ""));
+      if ((env.RM_WEB_ADMIN_TOKEN ?? "").length < 32 || got.length !== want.length || !timingSafeEqual(got, want)) { res.writeHead(404).end(); return; }
+      const rows = store.listConnections().map((r) => { const e = parseEmailIdentity(r.rmUserId);
+        return { who: r.who, signIn: e ? "email" : "rentmanager", sharedLogin: e?.name ?? null, company: r.company, app: r.app,
+          lastUsed: r.lastUsedAt ? new Date(r.lastUsedAt).toISOString() : null }; });
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(rows));
       return;
     }
     if (url.pathname === "/relogin") {
