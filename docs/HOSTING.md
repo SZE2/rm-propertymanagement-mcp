@@ -65,6 +65,11 @@ RM_SHARED_VIEWERS_EMAILS  = sam@example.com, lee@example.com
 RM_SHARED_MANAGERS        = company/username/password
 RM_SHARED_MANAGERS_EMAILS = pat@example.com
 ```
+- Mail (Resend, one free account): add a sending domain and add the DNS records Resend shows until it says "Verified" (a
+  subdomain such as `auth.example.com` keeps it apart from your normal mail). Create an API key with **Sending access** for that
+  domain only and set it as `RESEND_API_KEY` (one key per service; do not reuse another app's). `MAIL_FROM` is a sender on that
+  domain, for example `Rent Manager MCP <login@auth.example.com>`. The free plan sends 100 emails a day per account, shared by
+  every service using it.
 - Nobody types or sees the shared password, and it is never stored in the database: only in these variables. A new password
   takes effect on the next deploy.
 - Each email is its own user (own session, folder and connections), so `/admin/users` shows who is connected and from which app.
