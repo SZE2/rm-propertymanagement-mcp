@@ -1,7 +1,7 @@
 // Public home page at "/": what this server is and how to connect. No data, no queries, no sign-in needed.
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export function homePage(origin: string, inviteOnly: boolean): Response {
+export function homePage(origin: string, inviteOnly: boolean, byEmail = false): Response {
   const mcp = esc(`${origin}/mcp`);
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rent Manager MCP (read-only)</title><style>
@@ -23,6 +23,8 @@ ${inviteOnly ? `<p class="note">Access is by invitation for now. If sign-in says
 </ul>
 <p>You are then sent to this server's sign-in page: your Rent Manager company code, username and password. The assistant never
 sees your password; it is stored encrypted so your session can be renewed, and disconnecting the app deletes it.</p>
+${byEmail ? `<p>If your administrator added your email address instead, choose <strong>Sign in with your email</strong> there: you get a
+one-time code by email and need no Rent Manager password.</p>` : ""}
 <h2>Things to ask</h2>
 <ul>
 <li>Which units are vacant at &lt;property&gt;?</li>

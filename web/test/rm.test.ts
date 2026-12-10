@@ -81,7 +81,10 @@ test("no other source file talks to the network (only rm.ts may reach Rent Manag
     const t = readFileSync(p, "utf8");
     if (/\bfetch\s*\(|node:https|https\.request|http\.request|http\.get\(|undici|XMLHttpRequest|node:net\b|node:tls\b/.test(t)) bad.push(f);
   }
-  assert.deepEqual(bad, []);
+  // the one exception: sign-in codes go out by email, one fetch to the mail API, never to Rent Manager
+  const mail = readFileSync(path.join(src, "email_login.ts"), "utf8");
+  assert.equal(mail.match(/\bfetch\s*\(/g)?.length, 1); assert.match(mail, /"https:\/\/api\.resend\.com\/emails"/);
+  assert.deepEqual(bad, ["email_login.ts"]);
 });
 
 test("real API structure (when present): the reads the engine uses are allowed, writes are not", { skip: !existsSync(path.join(HERE, "../../spec/methods")) }, () => {

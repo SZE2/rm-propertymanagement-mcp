@@ -77,6 +77,17 @@ export class OAuthStore {
       { id: string; company: string; rmUserId: string; location: string; username: string; cred: Uint8Array | null } | undefined;
   }
   setCred(id: string, cred: Uint8Array | null) { this.db.prepare("UPDATE users SET cred = ? WHERE id = ?").run(cred, id); }
+  /** Users who signed in by emailed code (their identity starts with "email:"; Rent Manager's own ids are digits). */
+  emailUsers() {
+    return this.db.prepare("SELECT id, company, rm_user_id AS rmUserId FROM users WHERE rm_user_id LIKE 'email:%'").all() as { id: string; company: string; rmUserId: string }[];
+  }
+  /** For the operator (/admin/users): each user and app with a connection that is not revoked, and when it was last used. */
+  listConnections() {
+    return this.db.prepare(`SELECT u.username AS who, u.company, u.rm_user_id AS rmUserId, c.name AS app, max(t.last_used_at) AS lastUsedAt
+      FROM tokens t JOIN users u ON u.id = t.user_id LEFT JOIN clients c ON c.id = t.client_id
+      WHERE t.revoked_at IS NULL AND t.refresh_exp > ? GROUP BY u.id, t.client_id ORDER BY lastUsedAt DESC`).all(Date.now()) as
+      { who: string; company: string; rmUserId: string; app: string | null; lastUsedAt: number | null }[];
+  }
 
   // ---- clients (RFC 7591)
   registerClient(input: unknown): { ok: true; body: Record<string, unknown> } | Fail {
