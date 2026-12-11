@@ -8,6 +8,8 @@ It runs in one of two ways, and it can only **read**, never change anything:
 - **On your own computer** (this guide): Claude Desktop, Cowork, Claude Code, ChatGPT desktop, Codex, Hermes. Needs Node.js.
 - **As a hosted web server** (new in 0.20.0-beta): claude.ai, the Claude phone app, ChatGPT and Claude Code connect by URL, and every person signs in with their own Rent Manager login. Someone runs the server once: [docs/HOSTING.md](docs/HOSTING.md).
 
+> **Want it to change data too? There is a separate write beta (testing only).** It lives on the [`write-beta` branch](https://github.com/SZE2/rm-propertymanagement-mcp/tree/write-beta) and as a [pre-release](https://github.com/SZE2/rm-propertymanagement-mcp/releases/tag/v0.23.0-write-beta.1). It is off unless you switch it on, limited to the properties you list, and a person confirms every change in a form. This `main` version stays read-only. To get it: `git clone --branch write-beta https://github.com/SZE2/rm-propertymanagement-mcp.git`, then read `docs/WRITE-TEST.md`.
+
 > **Beta, unofficial.** Not made, endorsed or supported by Rent Manager. Answers can be wrong: check important numbers in Rent Manager. Known limits: [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 
 ## 1. Pick your AI
