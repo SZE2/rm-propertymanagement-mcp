@@ -11,7 +11,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { WEB, SPEC } from "./helpers.ts";
 import { RmClient, RmError, SessionExpired } from "../src/rm.ts";
 import { normalize } from "../src/engine/write.ts";
-import { runWrite, type Action, type Reader } from "../src/engine/write.ts";
+import { runWrite, table, type Action, type Reader } from "../src/engine/write.ts";
 import { makeCtx } from "../src/engine/context.ts";
 import { isInputRequiredResult } from "@modelcontextprotocol/server";
 
@@ -77,6 +77,9 @@ function fakeRm() {
     kids: new Map<number, any>([20, 21].map((i) => [i, { Addresses: [{ AddressID: i, Street: "1 Invented Way" }], HistorySystemNotes: [{ HistoryID: 100 + i, Note: "unit created" }], UserDefinedValues: [{ UserDefinedValueID: 200 + i, Value: "" }] }])), kidPost: undefined as ((k: any) => void) | undefined };
   const on: { post?: () => void } = {};   // called after a custom field POST was stored (set_custom_fields: change another row meanwhile)
   const pf = { rows: [...PFIELDS] as any[], status: 200 }, gets: string[] = [];
+  // the unit and tenant lists of a property (whole-property batches): ignoreFilter = a server that ignores the filters (the tool must check each row)
+  const lists = { units: [20, 22, 21].map((i) => ({ UnitID: i, PropertyID: i === 21 ? 4 : 3 })) as any[], ignoreFilter: false,
+    tenants: [{ TenantID: 20, PropertyID: 3, Status: "Current" }, { TenantID: 22, PropertyID: 3, Status: "Current" }, { TenantID: 23, PropertyID: 3, Status: "Past" }, { TenantID: 21, PropertyID: 4, Status: "Current" }] as any[] };
   // charges (invented): tenant 20 leases unit 20 (property 3, current) and unit 21 (property 4, moved out); balance in cents;
   // status = the POST's answer (not stored unless 200), twin = stored twice, skew = cents the balance moves beyond the amount, drop = stored, answer lost
   const chg = { types: [{ ChargeTypeID: 5, Name: "Late Fee", IsActive: true }, { ChargeTypeID: 6, Name: "Old Fee", IsActive: false }, { ChargeTypeID: 7, Name: "Pet Fee", IsActive: true }, { ChargeTypeID: 8, Name: "pet fee ", IsActive: true }, { ChargeTypeID: 9, Name: "Key Fee", IsActive: true }],
@@ -184,6 +187,10 @@ function fakeRm() {
       if (["/Units/UserDefinedFields", "/Properties/UserDefinedFields"].includes(p)) return send(200, FIELDS);
       const link = u.searchParams.get("embeds") === "ProspectUserDefinedFieldLink";
       if (p === "/Prospects/UserDefinedFields") return pf.status === 204 ? void res.writeHead(204).end() : send(pf.status, pf.status !== 200 ? {} : pf.rows.map(({ Link, ...x }) => (link && Link !== undefined ? { ...x, ProspectUserDefinedFieldLink: Link } : x)));
+      if ((p === "/Units" || p === "/Tenants") && req.method === "GET") {
+        const fl = Object.fromEntries((u.searchParams.get("filters") ?? "").split(";").filter(Boolean).map((x) => x.split(",")).map(([k, , v]) => [k, v]));
+        return send(200, (p === "/Units" ? lists.units : lists.tenants).filter((x) => lists.ignoreFilter || Object.entries(fl).every(([k, v]) => String(x[k]) === v)));
+      }
       if (!m) return send(404, {});
       // property N is on property N; prospects 30 (property 3), 31 (property 4), 32 (PropertyID 0), 33 (no PropertyID)
       if (!m[3]) return send(200, m[1] === "Properties" ? { Name: `P${m[2]}`, PropertyID: Number(m[2]) } : m[1] === "Prospects" ? { Name: `R${m[2]}`, ...({ 30: { PropertyID: 3 }, 31: { PropertyID: 4 }, 32: { PropertyID: 0 } } as Record<string, object>)[m[2]] }
@@ -202,7 +209,7 @@ function fakeRm() {
     });
   });
   MR.set(server, mr); UN.set(server, un);
-  return new Promise<{ server: http.Server; url: string; posts: typeof posts; values: typeof values; notes: typeof notes; on: typeof on; pf: typeof pf; gets: typeof gets; chg: typeof chg; rc: typeof rc; mt: typeof mt }>((r) => server.listen(0, "127.0.0.1", () => r({ server, url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, posts, values, notes, on, pf, gets, chg, rc, mt })));
+  return new Promise<{ server: http.Server; url: string; posts: typeof posts; values: typeof values; notes: typeof notes; on: typeof on; pf: typeof pf; gets: typeof gets; chg: typeof chg; rc: typeof rc; mt: typeof mt; lists: typeof lists }>((r) => server.listen(0, "127.0.0.1", () => r({ server, url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, posts, values, notes, on, pf, gets, chg, rc, mt, lists })));
 }
 
 /** A stdio server in a temp folder; `answer` is what the person does with the form (undefined: the client cannot show forms). */
@@ -914,7 +921,9 @@ test("set_custom_fields: one form lists every row; one POST per row in order; DO
     const t = (await c.listTools()).tools.find((x) => x.name === "set_custom_fields");
     assert.deepEqual([(t?.inputSchema as any).additionalProperties, (t?.inputSchema.properties as any).changes.minItems, (t?.inputSchema.properties as any).changes.maxItems, (t?.inputSchema.properties as any).changes.items.additionalProperties], [false, 2, 25, false]);
     assert.equal(await batch(call, ROW3), `DONE: 3 changes written and read back:\n1. unit 20 "T20" field 'Notes': '' -> 'invented'\n2. unit 20 "T20" field 'Smoker': '' -> 'Yes'\n3. unit 22 "T22" field 'Pet': '' -> 'Dog'`);
-    assert.deepEqual(forms, [`Rent Manager changes (3), please confirm all or none:\n1. unit 20 "T20" (property 3): field 'Notes': (empty) -> invented\n2. unit 20 "T20" (property 3): field 'Smoker': (empty) -> Yes\n3. unit 22 "T22" (property 3): field 'Pet': (empty) -> Dog\nThey are written one at a time in this order; the first that fails stops the rest.`]);
+    assert.deepEqual(forms, [`Rent Manager changes (3), please confirm all or none:\n| # | record                     | change         | now     | new      |\n|---|----------------------------|----------------|---------|----------|\n` +
+      `| 1 | unit 20 "T20" (property 3) | field 'Notes'  | (empty) | invented |\n| 2 | unit 20 "T20" (property 3) | field 'Smoker' | (empty) | Yes      |\n| 3 | unit 22 "T22" (property 3) | field 'Pet'    | (empty) | Dog      |\n` +
+      `They are written one at a time in this order; the first that fails stops the rest.`]);
     assert.deepEqual(udf(f).map((p) => [p.path, p.body[0].Value]), [["/Units/20/UserDefinedValues", "invented"], ["/Units/20/UserDefinedValues", "Yes"], ["/Units/22/UserDefinedValues", "Dog"]]);
     const L = logOf(R);
     assert.deepEqual(L.map((l) => [l.action, l.result, l.row, l.of, l.batch === l.key, l.base === L[0].base, !!l.revert]), [1, 2, 3].map((i) => ["set_custom_field", "written", i, 3, true, true, true]));
@@ -940,7 +949,7 @@ test("set_custom_fields: a row already at its value is named in the form and not
   const f = await fakeRm(), { c, call, forms } = await connect(f.url, UP, yes);
   try {
     assert.equal(await batch(call, [{ kind: "unit", id: 20, field: "Pet", value: "cat" }, ROW3[2]]), `DONE: 1 changes written and read back:\n1. unit 22 "T22" field 'Pet': '' -> 'Dog'\nAlready set, not written: unit 20 field 'Pet' is 'Cat'`);
-    assert.match(forms[0], /^Rent Manager changes \(1\), please confirm all or none:\n1\. unit 22 .*\nAlready set, not written: unit 20 field 'Pet' is 'Cat'\nThey are written/);
+    assert.match(forms[0], /^Rent Manager changes \(1\), please confirm all or none:\n\| # \| record .*\n\|---.*\n\| 1 \| unit 22 .*\nAlready set, not written: unit 20 field 'Pet' is 'Cat'\nThey are written/);
     assert.match(await batch(call, [{ kind: "unit", id: 20, field: "Pet", value: "Cat" }, { kind: "unit", id: 22, field: "Pet", value: "Dog" }]), /^NO CHANGE: every row is already set\. Already set, not written: unit 20 field 'Pet' is 'Cat'; unit 22 field 'Pet' is 'Dog'$/);
     assert.deepEqual([forms.length, udf(f).length], [1, 1]);
   } finally { await c.close(); f.server.close(); }
@@ -1000,7 +1009,8 @@ test("undo_last_write of a batch: all rows in one form, newest first; changed si
     assert.match(await batch(call, rows), /^DONE/);
     assert.match(await undo({ kind: "unit", id: 22 }), /^NOT RUN: that write was one row of a batch of 2 changes/);
     assert.match(await undo(), /^DONE: 2 changes written and read back:\n1\. unit 22 "T22" field 'Pet': 'Dog' -> ''\n2\. unit 20 "T20" field 'Notes': 'invented' -> ''$/);
-    assert.equal(forms[1], `Undo of the write made ${logOf(R)[1].ts}\nRent Manager changes (2), please confirm all or none:\n1. unit 22 "T22" (property 3): field 'Pet': Dog -> (empty: clear the field)\n2. unit 20 "T20" (property 3): field 'Notes': invented -> (empty: clear the field)\nThey are written one at a time in this order; the first that fails stops the rest.`);
+    assert.equal(forms[1], `Undo of the write made ${logOf(R)[1].ts}\nRent Manager changes (2), please confirm all or none:\n| # | record                     | change        | now      | new                      |\n|---|----------------------------|---------------|----------|--------------------------|\n` +
+      `| 1 | unit 22 "T22" (property 3) | field 'Pet'   | Dog      | (empty: clear the field) |\n| 2 | unit 20 "T20" (property 3) | field 'Notes' | invented | (empty: clear the field) |\nThey are written one at a time in this order; the first that fails stops the rest.`);
     assert.deepEqual(udf(f).map((p) => p.body[0].Value), ["invented", "Dog", "", ""]);
     assert.ok(logOf(R).slice(2).every((l) => l.undoOf === logOf(R)[1].ts && l.result === "written"));
     assert.equal(await undo(), "NOT RUN: the last write was itself an undo; set the value again with set_custom_field");
@@ -1064,8 +1074,8 @@ test("set_custom_fields: a record name with a line break is shown quoted in the 
   UN.get(f.server)!.rows.get(20).Name = "T20\n2. unit 99 \"X\"";
   try {
     const out = await batch(call, [ROW3[0], ROW3[2]]);
-    assert.equal(forms[0].split("\n")[1], `1. unit 20 "T20\\n2. unit 99 \\"X\\"" (property 3): field 'Notes': (empty) -> invented`);
-    assert.equal(forms[0].split("\n").length, 4);
+    assert.match(forms[0].split("\n")[3], /^\| 1 \| unit 20 "T20\\n2\. unit 99 \\"X\\"" \(property 3\) \| field 'Notes' \| \(empty\) \| invented \|$/);
+    assert.equal(forms[0].split("\n").length, 6);
     assert.equal(out.split("\n")[1], `1. unit 20 "T20\\n2. unit 99 \\"X\\"" field 'Notes': '' -> 'invented'`);
   } finally { await c.close(); f.server.close(); }
 });
@@ -1589,12 +1599,12 @@ test("set_meter_readings: one form with every meter and its usage lines; row 2 r
     f.mt.rows.set(77, { ...METERS[0], UtilityMeterReadingID: 77, UnitID: 22, MeterNumber: "M-77", UtilityID: 2 });
     const res = await call({ changes: [rows[0], rows[1], { id: 77, reading: 120 }] }, "set_meter_readings");
     assert.match(res, new RegExp(`^PARTLY WRITTEN: 1 of 3 changes written and read back; the first failure stopped the rest:\\n1\\. meter 70 "meter M-70 \\(unit 20\\)" current reading: written: '' -> '110 on ${dayAt(0)}'\\n2\\. meter 71 "meter M-71 \\(unit 22\\)" current reading: FAILED: Rent Manager answered HTTP 500; .*\\n3\\. meter 77 "meter M-77 \\(unit 22\\)" current reading: NOT SENT \\(still ''\\)$`));
-    assert.match(forms[0], /^Rent Manager changes \(3\), please confirm all or none:\n1\. meter 70 "meter M-70 \(unit 20\)" \(property 3\): current reading: \(empty\) -> 110 on .*\n   Previous reading: 100 on 2020-01-01\n   Usage: 10\n   No posted history to compare the usage with\.\n   Billing month\/year: NotSet 0\n2\. meter 71 .*: 150 on 2026-02-01 -> 160 on .*\n   Previous reading: 100 on 2020-01-01\n   Usage: 60\n   Average usage of the last 3 posted readings: 20\n/);
+    assert.match(forms[0], /^Rent Manager changes \(3\), please confirm all or none:\n\| # .*\n\|---.*\n\| 1 \| meter 70 "meter M-70 \(unit 20\)" \(property 3\) \| current reading \| \(empty\) +\| 110 on .*\n\| 2 \| meter 71 .*\| 150 on 2026-02-01 \| 160 on .*\n\| 3 \| meter 77 .*\nRow 1:\n   Previous reading: 100 on 2020-01-01\n   Usage: 10\n   No posted history to compare the usage with\.\n   Billing month\/year: NotSet 0\nRow 2:\n   Previous reading: 100 on 2020-01-01\n   Usage: 60\n   Average usage of the last 3 posted readings: 20\n/);
     assert.deepEqual(meterPosts(f).map((b) => b[0].UtilityMeterReadingID), [70, 71]);
     f.mt.failId = 0;
     assert.match(await call({ changes: [{ id: 70, reading: 115 }, { id: 71, reading: 170, date: d }] }, "set_meter_readings"), /^NOT RUN: row 2: usage 70 is more than 3 times/);
     assert.match(await call({ changes: [{ id: 70, reading: 115 }, { id: 71, reading: 170, date: d, allow_unusual: true }] }, "set_meter_readings"), /^DONE: 2 changes written and read back/);
-    assert.match(forms.at(-1)!, /\n2\. meter 71 .*-> 170 on .*\n   Previous reading: 100 on 2020-01-01\n   Usage: 70\n   UNUSUAL: usage 70 against an average of 20\n   Billing month\/year: March 2026\n/);
+    assert.match(forms.at(-1)!, /\n\| 2 \| meter 71 .*\| 170 on .*\n[^]*\nRow 2:\n   Previous reading: 100 on 2020-01-01\n   Usage: 70\n   UNUSUAL: usage 70 against an average of 20\n   Billing month\/year: March 2026\n/);
   } finally { await c.close(); f.server.close(); }
   const g = await fakeRm(), { c: c2, call: call2 } = await connect(g.url, ON, yes);
   try {
@@ -1626,7 +1636,8 @@ test("post_charges: one form with every charge and the total; the total typed ag
   try {
     const out = await charges(call, CH2);
     assert.match(out, new RegExp(`^DONE: 2 changes written and read back:\\n1\\. tenant 20 "T20" charge: added \\(id 7001\\): '10\\.00 Late Fee \\(type 5\\) on ${today}, unit 20, comment: \\[MCP test [0-9a-f]{12}\\] first'\\n2\\. tenant 20 "T20" charge: added \\(id 7002\\): '20\\.50 Pet Fee \\(type 7\\) .*'\\nThis server cannot undo or void what it wrote; to remove a row, reverse it in Rent Manager\\.$`));
-    assert.match(forms[0], new RegExp(`^Rent Manager changes \\(2\\), please confirm all or none:\\n1\\. tenant 20 "T20" \\(property 3\\): charge: \\(nothing: a new entry\\) -> 10\\.00 Late Fee \\(type 5\\) on ${today}, unit 20, comment: \\[MCP test [0-9a-f]{12}\\] first\\n2\\. .* -> 20\\.50 Pet Fee .*\\nTotal: 30\\.50\\nThey are written one at a time in this order; the first that fails stops the rest\\.\\nType the total again to confirm it\\. This server cannot undo it\\.$`));
+    assert.match(forms[0], new RegExp(`^Rent Manager changes \\(2\\), please confirm all or none:\\n\\| # .*\\n\\|---.*\\n\\| 1 \\| tenant 20 "T20" \\(property 3\\) \\| charge \\| \\(nothing: a new entry\\) \\| 10\\.00 Late Fee \\(type 5\\) on ${today}.*\\.\\.\\. \\[1\\] \\|\\n\\| 2 \\| .*\\| 20\\.50 Pet Fee .*\\.\\.\\. \\[2\\] \\|\\n` +
+      `Cells ending in \\.\\.\\. \\[n\\] are shortened; the full text of each:\\n\\[1\\] 10\\.00 Late Fee \\(type 5\\) on ${today}, unit 20, comment: \\[MCP test [0-9a-f]{12}\\] first\\n\\[2\\] 20\\.50 Pet Fee \\(type 7\\) .* second\\nTotal: 30\\.50\\nThey are written one at a time in this order; the first that fails stops the rest\\.\\nType the total again to confirm it\\. This server cannot undo it\\.$`));
     assert.deepEqual(schemas[0].properties.amount, { type: "string", title: "Type the total again", minLength: 1, maxLength: 12 });
     assert.deepEqual(schemas[0].required, ["confirm", "amount"]);
     const bodies = f.posts.map((x) => [x.path, JSON.parse(x.body as string)]), C = bodies.map(([, b]) => b[0].Comment);
@@ -1685,4 +1696,137 @@ test("post_charges: switched off without RM_WRITE_MONEY or RM_WRITE_UNPROVEN (no
   }
   assert.equal(f.posts.length, 0);
   f.server.close();
+});
+
+// ---- write_batch: mixed single-row tools, one form (invented records: units 20 and 22 and tenants 20 and 22 on property 3; 21 on property 4; tenant 23 past)
+const ORDER = "They are written one at a time in this order; the first that fails stops the rest.", HEAD = ["#", "record", "change", "now", "new"], NEW = "(nothing: a new entry)";
+const wb = (call: (a: Record<string, unknown>, n?: string) => Promise<string>, a: Record<string, unknown>) => call(a, "write_batch");
+const it = (tool: string, args: Record<string, unknown>) => ({ tool, args });
+
+test("table: a Markdown table readable as plain text; '|' escaped; a long cell cut with [n] and its full text listed once under the table", () => {
+  const long = "General: " + "x".repeat(60), cut = `General: ${"x".repeat(31)}... [1]`;
+  assert.equal(table(["#", "new"], [["1", "a|b"], ["2", long], ["3", long]]),
+    `| # | ${"new".padEnd(47)} |\n|---|${"-".repeat(49)}|\n| 1 | ${"a\\|b".padEnd(47)} |\n| 2 | ${cut} |\n| 3 | ${cut} |\nCells ending in ... [n] are shortened; the full text of each:\n[1] ${long}`);
+});
+
+test("write_batch: notes, custom fields and a unit field mixed in ONE table form; written in order, read back, one log line per row with its own action; undone per row's action, not past a note", async () => {
+  const f = await fakeRm(), { c, call, forms, R } = await connect(f.url, ON, yes);
+  const items = [it("add_note", { kind: "unit", id: 20, category: "General", text: "Gutters Tuesday" }), it("add_note", { kind: "tenant", id: 20, category: "general", text: "Gutters Tuesday" }),
+    it("set_custom_field", { kind: "unit", id: 22, field: "Pet", value: "dog" }), it("set_unit_field", { id: 20, field: "Bedrooms", value: "2" })];
+  try {
+    const t = (await c.listTools()).tools.find((x) => x.name === "write_batch");
+    assert.deepEqual([(t?.inputSchema as any).required, (t?.inputSchema.properties as any).items.items.properties.tool.enum.includes("post_utility_readings")], [undefined, false]);
+    assert.match(t!.description!, /Not in a batch: post_utility_readings, comment_utility_charges, set_meter_type and undo_last_write stay single.*One property per confirmation: never several properties or the whole portfolio/s);
+    assert.equal(await wb(call, { items }), `DONE: 4 changes written and read back:\n1. unit 20 "T20" note: added (id 5001): 'Gutters Tuesday'\n2. tenant 20 "T20" note: added (id 5002): 'Gutters Tuesday'\n3. unit 22 "T22" field 'Pet': '' -> 'Dog'\n4. unit 20 "T20" bedrooms: '1' -> '2'`);
+    assert.equal(forms[0], `Rent Manager changes (4), please confirm all or none:\n${table(HEAD, [["1", 'unit 20 "T20" (property 3)', "note", NEW, "General: Gutters Tuesday"], ["2", 'tenant 20 "T20" (property 3)', "note", NEW, "General: Gutters Tuesday"],
+      ["3", 'unit 22 "T22" (property 3)', "field 'Pet'", "(empty)", "Dog"], ["4", 'unit 20 "T20" (property 3)', "bedrooms", "1", "2"]])}\n${ORDER}\nRow 4: the whole row is sent back as read, Rent Manager replaces the row.`);
+    assert.deepEqual(f.posts.map((p) => p.path), ["POST /Units/20/HistoryNotes", "POST /Tenants/20/HistoryNotes", "/Units/22/UserDefinedValues", "POST /Units"]);
+    assert.deepEqual(logOf(R).map((l) => [l.action, l.result, l.row, l.of]), [["add_note", "written", 1, 4], ["add_note", "written", 2, 4], ["set_custom_field", "written", 3, 4], ["set_unit_field", "written", 4, 4]]);
+    assert.match(await call({}, "undo_last_write"), /^NOT RUN: a note can only be undone by deleting it/);
+    assert.equal(await wb(call, { items: [items[0], items[2]] }), 'NOT RUN: row 1: unit 20 "T20": already written: note already there (HistoryID 5001). Leave this row out. Nothing was proposed.');
+    // a batch without notes is undone whole, each row by its own action, newest first
+    assert.match(await wb(call, { items: [it("set_custom_field", { kind: "unit", id: 22, field: "Pet", value: "cat" }), it("set_unit_field", { id: 20, field: "Bedrooms", value: "3" })] }), /^DONE: 2 changes/);
+    assert.match(await call({}, "undo_last_write"), /^DONE: 2 changes written and read back:\n1\. unit 20 "T20" bedrooms: '3' -> '2'\n2\. unit 22 "T22" field 'Pet': 'Cat' -> 'Dog'$/);
+  } finally { await c.close(); f.server.close(); }
+});
+
+test("write_batch refused whole before any form: an item another property, a bad item, an excluded or switched-off tool, the same note twice, the wrong count, both modes", async () => {
+  const f = await fakeRm(), { c, call, forms } = await connect(f.url, ON, yes), note = it("add_note", { kind: "unit", id: 20, category: "General", text: "x" });
+  try {
+    assert.equal(await wb(call, { items: [note, it("set_custom_field", { kind: "unit", id: 21, field: "Pet", value: "Dog" })] }), "NOT RUN: row 2: unit 21 is on property 4, which is not a test property. Writes are limited to the properties listed in RM_WRITE_PROPERTIES. Nothing was proposed.");
+    assert.match(await wb(call, { items: [note, it("set_custom_field", { kind: "unit", id: 22, field: "Pet", value: "Fish" })] }), /^NOT RUN: row 2: 'Fish' does not fit field 'Pet'/);
+    assert.match(await wb(call, { items: [note, it("set_custom_field", { kind: "unit", id: 22, field: "Pet" })] }), /^NOT RUN: item 2: set_custom_field's args has exactly kind, id, field, value \(it has kind, id, field\)/);
+    for (const tool of ["post_utility_readings", "comment_utility_charges", "set_meter_type", "undo_last_write", "set_custom_fields", "custom_fields", "submeter_statement"])
+      assert.match(await wb(call, { items: [note, it(tool, {})] }), new RegExp(`^NOT RUN: item 2: ${tool} cannot be in a batch \\(it takes: set_custom_field, add_note, .*; post_utility_readings, comment_utility_charges, set_meter_type and undo_last_write stay single`));
+    assert.equal(await wb(call, { items: [note, it("post_charge", { id: 20, charge_type: "5", amount: "1" })] }), "NOT RUN: item 2: post_charge posts money and is switched off (RM_WRITE_MONEY). Nothing was proposed.");
+    assert.match(await wb(call, { items: [note, { ...note, confirm: true }] }), /^NOT RUN: item 2: an item is \{tool, args\}/);
+    assert.match(await wb(call, { items: [note, note] }), /^NOT RUN: rows 1 and 2 are the same note for unit 20/);
+    for (const items of [[note], [], Array(26).fill(note), "x"]) assert.match(await wb(call, { items }), /^NOT RUN: items must be a list of 2 to 25/);
+    assert.match(await wb(call, { items: [note, note], property: 3 }), /^NOT RUN: write_batch takes either items, or property, all, tool and args \(not both; extra: property\)/);
+    assert.deepEqual([forms.length, f.posts.length], [0, 0]);
+  } finally { await c.close(); f.server.close(); }
+});
+
+test("write_batch: a failing item stops the rest (PARTLY WRITTEN names each row); a money item: the total of the amounts is typed again", async () => {
+  const f = await fakeRm(), o = { typed: "15" as unknown }, { c, call, forms, schemas } = await connect(f.url, MONEY, typing(o));
+  const note = it("add_note", { kind: "unit", id: 22, category: "General", text: "invented" });
+  try {
+    assert.match(await wb(call, { items: [it("add_note", { kind: "unit", id: 20, category: "General", text: "x" }), it("set_custom_field", { kind: "unit", id: 22, field: "Notes", value: "fail" }), note] }),
+      /^PARTLY WRITTEN: 1 of 3 changes written and read back; the first failure stopped the rest:\n1\. unit 20 "T20" note: written: added \(id 5001\): 'x'\n2\. unit 22 "T22" field 'Notes': FAILED: Rent Manager answered HTTP 500.*\n3\. unit 22 "T22" note: NOT SENT$/);
+    const items = [it("post_charge", { id: 20, charge_type: "late fee", amount: "10", comment: "first" }), it("credit_tenant", { id: 20, charge_type: "7", amount: "5", comment: "back" }), note];
+    o.typed = "14";
+    assert.equal(await wb(call, { items }), "NOT WRITTEN: the total typed again did not match 15.00. Nothing was sent.");
+    assert.match(forms.at(-1)!, /\nTotal: 15\.00\nThey are written one at a time in this order; the first that fails stops the rest\.\nType the total again to confirm it\. This server cannot undo it\.$/);
+    assert.deepEqual(schemas.at(-1).required, ["confirm", "amount"]);
+    o.typed = "$15.00";
+    assert.match(await wb(call, { items }), /^DONE: 3 changes written and read back:\n1\. tenant 20 "T20" charge: added .*\n2\. tenant 20 "T20" credit: added .*\n3\. unit 22 "T22" note: added .*\nThis server cannot undo or void what it wrote/);
+    assert.deepEqual(f.posts.slice(-3).map((p) => p.path), ["POST /Tenants/20/Charges", "POST /Tenants/20/Credits", "POST /Units/22/HistoryNotes"]);
+    assert.match(await wb(call, { items: [it("post_charge", { id: 20, charge_type: "5", amount: "400" }), it("post_charge", { id: 20, charge_type: "5", amount: "400.5" }), it("post_charge", { id: 20, charge_type: "5", amount: "300" })] }), /^NOT RUN: the total 1100\.50 is above this test's limit of 1000\.00/);
+  } finally { await c.close(); f.server.close(); }
+});
+
+test("write_batch, whole property: every unit of property 3 (the list's filter not trusted), the long text listed once; a second run skips the notes already there", async () => {
+  const f = await fakeRm(), { c, call, forms } = await connect(f.url, ON, yes), text = "Gutter cleaning on Tuesday 14 January, please move cars from the back lot";
+  const all = { property: 3, all: "units", tool: "add_note", args: { category: "General", text } };
+  f.lists.ignoreFilter = true;
+  try {
+    assert.match(await call({ kind: "unit", id: 20, category: "General", text }, "add_note"), /^DONE/);   // as if a first run stopped after unit 20
+    assert.equal(await wb(call, all), `DONE: 1 changes written and read back:\n1. unit 22 "T22" note: added (id 5002): '${text}'\nAlready set, not written: unit 20 "T20" note already there (HistoryID 5001)`);
+    assert.equal(forms[1], `Rent Manager changes (1), please confirm all or none:\n${table(HEAD, [["1", 'unit 22 "T22" (property 3)', "note", NEW, `General: ${text}`]])}\nAlready set, not written: unit 20 "T20" note already there (HistoryID 5001)\n${ORDER}`);
+    assert.match(forms[1], /\.\.\. \[1\] \|\nCells ending in \.\.\. \[n\] are shortened; the full text of each:\n\[1\] General: Gutter cleaning .* back lot\n/);
+    assert.equal(await wb(call, all), 'NO CHANGE: every row is already set. Already set, not written: unit 20 "T20" note already there (HistoryID 5001); unit 22 "T22" note already there (HistoryID 5002)');
+    assert.deepEqual(f.posts.map((p) => p.path), ["POST /Units/20/HistoryNotes", "POST /Units/22/HistoryNotes"]);
+  } finally { await c.close(); f.server.close(); }
+});
+
+test("write_batch, whole property: a lost answer on the first note stops the rest (MAY have been written); the run again finds that note and never sends it twice", async () => {
+  const f = await fakeRm(), { c, call, R } = await connect(f.url, ON, yes), all = { property: 3, all: "units", tool: "add_note", args: { category: "General", text: "invented" } };
+  try {
+    f.notes.drop = true;
+    assert.match(await wb(call, all), /^PARTLY WRITTEN: 0 of 2 changes written and read back; the first failure stopped the rest:\n1\. unit 20 "T20" note: FAILED: No answer from Rent Manager .*MAY have been written.*\n2\. unit 22 "T22" note: NOT SENT$/);
+    f.notes.drop = false;
+    assert.match(await wb(call, all), /^DONE: 1 changes written and read back:\n1\. unit 22 "T22" note: added .*\nAlready set, not written: unit 20 "T20" note already there \(HistoryID 5001\)$/);
+    assert.deepEqual(f.posts.map((p) => p.path), ["POST /Units/20/HistoryNotes", "POST /Units/22/HistoryNotes"]);
+    assert.deepEqual(logOf(R).map((l) => [l.id, l.result]), [[20, "no answer"], [22, "written"]]);
+  } finally { await c.close(); f.server.close(); }
+});
+
+test("write_batch, whole property: a custom field on every current tenant of property 3 (past tenants and other properties left out), undone whole", async () => {
+  const f = await fakeRm(), { c, call, forms } = await connect(f.url, ON, yes);
+  f.lists.ignoreFilter = true;
+  try {
+    assert.match(await wb(call, { property: 3, all: "current_tenants", tool: "set_custom_field", args: { field: "Pet", value: "dog" } }), /^DONE: 2 changes written and read back:\n1\. tenant 20 "T20" field 'Pet': 'Cat' -> 'Dog'\n2\. tenant 22 "T22" field 'Pet': '' -> 'Dog'$/);
+    assert.equal(forms[0], `Rent Manager changes (2), please confirm all or none:\n${table(HEAD, [["1", 'tenant 20 "T20" (property 3)', "field 'Pet'", "Cat", "Dog"], ["2", 'tenant 22 "T22" (property 3)', "field 'Pet'", "(empty)", "Dog"]])}\n${ORDER}`);
+    assert.deepEqual(f.posts.map((p) => p.path), ["/Tenants/20/UserDefinedValues", "/Tenants/22/UserDefinedValues"]);
+    assert.match(await call({}, "undo_last_write"), /^DONE: 2 changes written and read back:\n1\. tenant 22 .*'Dog' -> ''\n2\. tenant 20 .*'Dog' -> 'Cat'$/);
+  } finally { await c.close(); f.server.close(); }
+});
+
+test("write_batch, whole property refused with nothing proposed: another or several properties, the portfolio, a bad all or tool, kind or id in args, missing args, more than 100 records", async () => {
+  const f = await fakeRm(), { c, call, forms } = await connect(f.url, ON, yes), N = { all: "units", tool: "add_note", args: { category: "General", text: "x" } };
+  try {
+    assert.equal(await wb(call, { ...N, property: 4 }), "NOT RUN: property 4 is not a test property. Writes are limited to the properties listed in RM_WRITE_PROPERTIES (one property per confirmation).");
+    for (const property of [[3, 4], "all", "3,4", 0]) assert.equal(await wb(call, { ...N, property }), "NOT RUN: property must be ONE PropertyID (a whole number): one property per confirmation. For several properties call write_batch once per property; the whole portfolio in one call is not offered.");
+    assert.equal(await wb(call, { ...N, property: 3, all: "prospects" }), "NOT RUN: all must be units or current_tenants.");
+    assert.equal(await wb(call, { ...N, property: 3, tool: "post_charge" }), "NOT RUN: with property, tool must be set_custom_field or add_note.");
+    assert.match(await wb(call, { ...N, property: 3, args: { category: "General", text: "x", id: 20 } }), /^NOT RUN: with property, args has no kind or id/);
+    assert.match(await wb(call, { ...N, property: 3, args: { category: "General" } }), /^NOT RUN: args for add_note has exactly kind, id, category, text \(it has kind, id, category\)/);
+    assert.match(await wb(call, { property: 3, all: "units", tool: "add_note" }), /^NOT RUN: write_batch takes either items, or property, all, tool and args \(missing args\)/);
+    f.lists.units = Array.from({ length: 101 }, (_, i) => ({ UnitID: 100 + i, PropertyID: 3 }));
+    assert.equal(await wb(call, { ...N, property: 3 }), "NOT RUN: property 3 has 101 units; one confirmation takes at most 100. Use items (up to 25) for parts of it. Nothing was proposed.");
+    f.lists.units = [{ UnitID: 21, PropertyID: 4 }]; f.lists.ignoreFilter = true;
+    assert.equal(await wb(call, { ...N, property: 3 }), "NOT RUN: property 3 has no units (or this login cannot see them); nothing was proposed.");
+    assert.deepEqual([forms.length, f.posts.length], [0, 0]);
+  } finally { await c.close(); f.server.close(); }
+});
+
+test("batch form: a '|' in a record name or value is escaped in the table, so it cannot make a column", async () => {
+  const f = await fakeRm(), { call, c, forms } = await connect(f.url, ON, yes);
+  UN.get(f.server)!.rows.get(20).Name = "T20 | x | y";
+  try {
+    assert.match(await batch(call, [{ kind: "unit", id: 20, field: "Notes", value: "a | b" }, ROW3[2]]), /^DONE/);
+    const row = forms[0].split("\n")[3];
+    assert.match(row, /^\| 1 \| unit 20 "T20 \\\| x \\\| y" \(property 3\) \| field 'Notes' \| \(empty\) \| a \\\| b \|$/);
+    assert.equal(row.replace(/\\\|/g, "").split("|").length, 7);   // 6 column bars: 5 cells
+  } finally { await c.close(); f.server.close(); }
 });

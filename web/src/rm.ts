@@ -40,6 +40,12 @@ const scalar = (v: unknown) => typeof v === "string" || typeof v === "boolean" |
 // AccountID is the tenant (the engine adds it; it must be the tenant in the path). A new credit takes the same keys (spec/models/CreditModel.json has each;
 // no CreditID/ID, no Allocations/Preallocations).
 export const CHARGE_KEYS = ["AccountID", "ChargeTypeID", "Amount", "TransactionDate", "Comment", "UnitID", "PropertyID"];
+// An existing charge sent back whole with a new Comment (comment_utility_charges, post_utility_readings): ChargeModel's scalar fields without the
+// server's stamps, ID and MetaTag. Which of them Rent Manager keeps or recomputes is not proven (whole-row semantics, as POST /Units).
+export const CHARGE_EDIT_KEYS = ["ChargeID", "AccountID", "AccountType", "JobID", "Reference", "Comment", "Amount", "TransactionDate", "TransactionType", "PropertyID", "UnitID", "ChargeTypeID",
+  "AmountAllocated", "DepositStatus", "IsFullyAllocated", "IsSecurityDepositPriorToGLStartDate", "AccrualDebitID", "AccrualCreditID", "TenantBillID", "TenantCheckID"];
+// the only comment such an edit may set: this server's marker, then one line
+export const CHARGE_COMMENT = /^\[MCP test [0-9a-f]{12}\] [^\x00-\x1f\x7f]{1,200}$/;
 // RecurringChargeModel's scalar fields (spec/models/RecurringChargeModel.json) without the server's CreateDate, CreateUserID, UpdateDate, UpdateUserID:
 // the only keys a POST /Tenants/{id}/RecurringCharges row may carry (no CreditAllocations, RecurringChargeExceptions or other nested models)
 export const RC_KEYS = ["RecurringChargeID", "EntityType", "EntityKeyID", "UnitID", "Frequency", "ChargeTypeID", "Amount", "OriginalAmount", "AmountPerSquareFoot", "Comment",
@@ -157,7 +163,13 @@ export class RmClient {
       throw new RmError("POST /Units is sent only as one row of an existing unit: a positive UnitID, its Name, PropertyID and UnitTypeID, only known unit fields, no nested or empty values; nothing was sent");
     const row = (keys: string[]) => !!u && typeof u === "object" && !Array.isArray(u) && Object.entries(u).every(([k, v]) => keys.includes(k) && scalar(v)) && typeof u.Amount === "number" && Number.isFinite(u.Amount);
     const ch = /^\/Tenants\/(\d+)\/(Charges|Credits)$/.exec(p);   // money: one new charge or credit of this tenant, a positive amount, nothing else
-    if (ch && !(row(CHARGE_KEYS) && u.AccountID === Number(ch[1]) && posInt(u.ChargeTypeID) && u.Amount > 0))
+    // an existing charge (ChargeID): only its whole row of known keys with a marked one-line comment, on a listed property. That it is a charge
+    // of a utility posting, of the utility's charge type, and that only the comment differs, is checked by the engine's reads (rm.ts cannot)
+    const edit = !!ch && ch[2] === "Charges" && !!u && typeof u === "object" && "ChargeID" in u;
+    if (edit && !(row(CHARGE_EDIT_KEYS) && posInt(u.ChargeID) && u.AccountID === Number(ch![1]) && posInt(u.ChargeTypeID) && u.Amount > 0 && typeof u.Comment === "string" && CHARGE_COMMENT.test(u.Comment)
+      && this.o.scope.properties.includes(String(u.PropertyID))))
+      throw new RmError(`POST ${p} with a ChargeID is sent only as that tenant's one existing charge sent back whole: AccountID ${ch![1]}, a ChargeTypeID, an Amount above 0, a PropertyID in RM_WRITE_PROPERTIES, a comment '[MCP test <code>] <one line>', only ${CHARGE_EDIT_KEYS.join(", ")}; nothing was sent`);
+    if (ch && !edit && !(row(CHARGE_KEYS) && u.AccountID === Number(ch[1]) && posInt(u.ChargeTypeID) && u.Amount > 0))
       throw new RmError(`POST ${p} is sent only as one new ${ch[2] === "Charges" ? "charge" : "credit"} of that tenant: AccountID ${ch[1]}, a ChargeTypeID, an Amount above 0, only ${CHARGE_KEYS.join(", ")}, no nested values; nothing was sent`);
     const rc = /^\/Tenants\/(\d+)\/RecurringCharges$/.exec(p);   // money: one Frequency 1 row of this tenant, nothing nested
     if (rc && !(row(RC_KEYS) && u.Amount >= 0 && u.Frequency === 1 && posInt(u.ChargeTypeID) && [undefined, Number(rc[1])].includes(u.EntityKeyID) && [undefined, Number(rc[1])].includes(u.TenantID)

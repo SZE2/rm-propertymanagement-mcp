@@ -15,6 +15,7 @@ description: "Use when the user wants to add a history note to a tenant, unit, p
 3. Call add_note(kind, id, category, text). Text is up to 2000 characters.
 4. The user confirms in the form (record, category, text).
 5. Report only when the reply starts with DONE.
+6. Several notes in one request: ONE write_batch with add_note items (2 to 25), or the same note on every unit or current tenant of one property: write_batch(property, all, tool="add_note", args={category, text}). See batch-or-single.
 
 ## Rules
 - Use an active category that fits the record type.

@@ -32,10 +32,14 @@ The Rent Manager user should have write access to the test property only. The se
 | `set_meter_type` | one part of an MU-Plus meter type listed in `RM_WRITE_METER_TYPES`: units of measure, a new rate variable with its first dated rate, a new dated rate, a new calculation row (also inserted before `Post`), a new statement field, its comment (replaced, undoable), or with `edit` an existing calculation row, statement field or (before any posted reading) dated rate; see "Meter setup" below | unproven: adds (uom, comment, rate_variable, rate, calculation, statement_field) proven live 2026-12-11; edits and inserts fake-verified only |
 | `set_meter_readings` | 2 to 25 `set_meter_reading` changes with one form, through the same batch path as `set_custom_fields` | unproven: fake-verified only |
 | `post_charges` | 2 to 25 `post_charge` charges with one form that shows every charge and the total; the total is typed again; see "Money" below | unproven and money: fake-verified only |
+| `write_batch` | 2 to 25 items `{tool, args}` of the single-row tools `set_custom_field`, `add_note`, `set_market_rent`, `set_unit_field`, `post_charge`, `credit_tenant`, `set_recurring_charge`, `set_meter_reading`, `add_meter`, mixed; each item checked exactly as its tool checks it (money and unproven switches per item; any item that cannot run refuses the whole batch before the form); one form with a table of every row; money items: the total of their amounts is typed again and `RM_WRITE_MAX_TOTAL` applies; written in order through the same path as `set_custom_fields` (re-read, read back, one log line per row with `batch`, `row`, `of` and that row's own `action`); the first failure stops the rest (`PARTLY WRITTEN`). Whole-property mode: instead of items, `property` (one PropertyID in `RM_WRITE_PROPERTIES`), `all` (`units` or `current_tenants`: `Status` Current), `tool` (`set_custom_field` or `add_note`) and `args`; the server lists the records (`GET /Units` or `/Tenants` filtered by `PropertyID`, each row's `PropertyID` and `Status` checked again), at most 100, in id order; notes already there are named and skipped, so a partly written run can be run again. One property per confirmation. Never batched: `post_utility_readings` (one posting, its own total), `comment_utility_charges` (follow-up steps of one posting), `set_meter_type` (company-wide; one call may be several steps), `undo_last_write`; `submeter_statement` is a read. `undo_last_write` after a batch: the whole batch in one form, each row by its own action, only when every row is undoable | verified on fakes only until a supervised live run: listed with `RM_WRITE=1` alone (like the verified tools it batches), but each item still needs its own tool's switches (`RM_WRITE_UNPROVEN`, `RM_WRITE_MONEY`); not yet run against Rent Manager |
 | `post_utility_readings` | one posting of the entered readings of one utility in `RM_WRITE_UTILITIES` at one property: `POST /Utilities/PostUtilities`, dated today, no invoices, no zero charges; see "Posting utility readings" below | unproven and money: fake-verified only |
+| `comment_utility_charges` | the comment of each charge one earlier utility posting made at one property (`property`, `utility` in `RM_WRITE_UTILITIES`, `posting`); the same one-line summary `post_utility_readings` sets after a posting; see "Posting utility readings" below | unproven: fake-verified only (a posted charge sent back whole has never been tried live) |
 | `undo_last_write` | puts back the value the last logged `set_custom_field` / `set_unit_field` / `set_recurring_charge` amount or end write (or every row of a completely written `set_custom_fields` batch, in one form, newest first) replaced (`kind` and `id` together: that record's last write), through the same form (titled `Undo of the write made <time>`), only if the record still shows what that write left | verified live 2026-12-11 on custom fields |
 
 Undoable: a written custom field, unit field or meter reading change (a reading only when it had a value) whose old value passes the action's own check (a unit number the GET leaves out reads 0 and is put back as 0).
+Batch forms (`set_custom_fields`, `set_meter_readings`, `post_charges`, `write_batch`, a multi-step `set_meter_type`) show the rows as a Markdown table that also reads as plain text: `# | record | change | now | new`, `|` in a value escaped; a cell longer than 48 characters is cut and marked `... [n]`, and the full text of each such cell is listed once under the table. Per-row notes (usage, setup) follow the table as `Row n:`. The sentences under it are unchanged (already set, total, order, type the total again, cannot be undone).
+
 Not undoable: notes and market rent (undoing them means deleting), charges and credits (voiding is never done here), an added recurring charge (removing it is a delete) and an end date set on a recurring charge that had none, a write that failed or got no answer, a batch not completely written, an undo (no redo), and log lines from before undo existed.
 
 `custom_fields` (read) lists each field with the format it accepts. Text, list (dropdown), Yes/No, date and number fields are
@@ -245,8 +249,11 @@ checks it again from the path or the row. Rows are added, or edited one row at a
     22-character name was saved cut to 20; the API's model information gives no lengths). The result name is not changed (later rows and statement fields refer to it by
     name): refused, add a row with the new name instead.
   - `statement_field` `{value, title?, description?, order?}`: `POST /MeterTypesPlus/{id}/MeterTypePlusStatementFields` with
-    `[{Description, Title, Value, SortOrder, MeterTypeID}]`. That `Value` names a result to print is a guess from the help's columns
-    (left Description, centred Title, right Value); the first live statement shows it. A `Title` equal to a rate variable's name ignoring
+    `[{Description, Title, Value, SortOrder, MeterTypeID}]`. The tool writes `Value` as a bare result name: WRONG for printing. The first
+    live statement (2026-12-11) printed the bare name as text over the centred Title. The help (Plus-Meter-Types.htm, Statements; Scripting/
+    Metered-Utilities-Scripts.htm) says the three columns hold "text and scripts", left Description, centred Title, right Value, and a script is
+    in brackets, e.g. `[Format(POST,"Currency")]`. Unproven fix (in the program, the type has posted readings): label in Description,
+    Title empty, Value `[Format(<Result>,"Currency")]`. A `Title` equal to a rate variable's name ignoring
     case is refused up front (live: Rent Manager answered HTTP 500 "Unspecified Error"); the message suggests a category prefix. Default
     position: after the last line. With `edit` (the `MeterTypePlusStatementFieldID` or the title) and any of `title`, `description`, `value`
     (an existing result), `order`: ONE row as read with the changes. Positions: live 2026-12-11 Rent Manager renumbered the lines ITSELF
@@ -326,6 +333,45 @@ Money and unproven (`RM_WRITE_MONEY=1`, `RM_WRITE_UNPROVEN=1`) and `RM_WRITE_UTI
 - `rm.ts`: `POST /Utilities/PostUtilities` only as one object of the model's keys: one PropertyID in `RM_WRITE_PROPERTIES`, one UtilityID in
   `RM_WRITE_UTILITIES`, 1 to 25 distinct UnitIDs, a PostDate, the four flags exactly false, Memo/Comment text; no query string.
 - Never: a rollback (`Postings/RollbackPosting`, `PartialUtilityChargeRollback`), invoices, zero charges. Corrections are done in Rent Manager.
+
+### The charge's comment (after the posting; `comment_utility_charges` for an earlier one)
+Unproven (`RM_WRITE_UNPROVEN=1`; without it the form says comments are not set). The posting's `Memo` does not land in the charge's comment
+(live 2026-12-11) and `Memo`/`Comment` of `PostUtilityModel` are one text for the whole posting, so each charge is edited after the posting:
+- Text (shown in the posting's form, no second form): `[MCP test <posting marker>] <usage> <unit> (<previous> on <date> to <current> on <date>) x <rate total>/<unit> + <fixed> fixed = <charge>`.
+  Rate total = the sum of the per-unit rates (the slope of `Post` with rounding left out); fixed = the charge at 0 usage (rows rounded). The
+  type must be a straight line in `C` (rows unrounded at 0, C and 2C on one line), else the text is `<usage> (...), charge <charge>`. When the
+  rows round apart so that usage x rate misses the usage part, the usage part is named: `x 0.00999/kWh (5.01, lines rounded separately)`.
+  A blended rate that needs more than 6 decimals is shown `about 0.123457`.
+- Only after the posting read back exactly as previewed. Per new charge: `GET /Charges/{id}` with every scalar field named; it must be that
+  tenant, unit and property, the utility's charge type and the posted amount, with an empty comment (a comment someone wrote is never
+  replaced; the same text already there is skipped). Sent: `POST /Tenants/{tenant}/Charges` with that row, every field as read (nulls left
+  out, no stamps), only `Comment` new. Read back: every field the same except `Comment` (else `ALSO CHANGED: <fields>`), the tenant's charges
+  from that date on and the balance unchanged.
+- A failure is a line `POSTED; comment not set: ...` in the DONE reply (`CHECK THAT CHARGE IN RENT MANAGER` when something else changed);
+  the posting is already logged, so it is never posted again. Each comment write is logged as `comment_utility_charges`. Not undone here.
+- `comment_utility_charges` (property, utility, posting): the posting's charges on that property recomputed from the history rows and the
+  meter type; a charge whose posted amount differs from the recomputed one is refused (the text would be wrong); one form, written in order.
+  Its marker is `hash(posting)`, not the posting's own.
+- `rm.ts`: `POST /Tenants/{id}/Charges` with a `ChargeID` only as one row of `ChargeModel`'s scalar keys (no stamps, `ID`, `MetaTag`,
+  allocations), `AccountID` = the path's tenant, a `PropertyID` in `RM_WRITE_PROPERTIES`, an amount above 0 and a comment
+  `[MCP test <12 hex>] <one line up to 200>`. That it is a utility posting's charge of the utility's charge type is the engine's check (`rm.ts`
+  cannot know). Credits are never edited.
+- To prove it live: `comment_utility_charges(property, utility, posting)` on a posting of the test property (see the reply's posting id).
+
+## Submeter statement (`submeter_statement`, read-only)
+A tenant statement PDF per tenant for one month, from GETs only, in the write door's read tools (like `meters`). Arguments: `property`,
+`utility`, optional `units`, optional `month` (YYYY-MM, default the month of the latest posting). Tenants = those with a posted reading
+(`/UtilityMeterReadingHistory`, fields named: a 0 reading is left out without) of the utility at the property in that month.
+- Account summary from `/Tenants/{id}/Transactions` (fields named): previous balance (before the month), new charges (type Charge),
+  payments and credits (the other types, negative as read), balance due. All transactions must add up to `/Tenants/{id}/Balance`;
+  otherwise the reply and the PDF say the figures could not be checked. Later transactions: the PDF names today's balance.
+- Per posted reading: meter, unit, service period (the day after the previous reading to the current one), readings, usage and the posted
+  charge; the meter type's statement lines (a line's `Value` naming exactly one calculation result, also inside a script such as
+  `[Format(X,"Currency")]`; a line showing `Post` or a subtotal is left out, it would count twice), grouped by the title's `Category - ` prefix with a subtotal per group; rate and quantity on lines that are
+  rate x usage. Rows in `Post` no statement line shows are one line `Other: Not on the statement setup: <names>`. The itemised total is the
+  recomputed `Post`; a posted charge that differs (a type changed since) is flagged on the PDF and in the reply.
+- Footer: the rates in effect for the period and the meter type's comment (the rate sources). One PDF per tenant in the user's out folder
+  (hosted: download links like `report_pdf`). The PDF is drawn by `web/src/engine/statement_pdf.ts` (Helvetica, Letter, wrapped text; no package).
 
 ## Collection-level writes (`set_unit_field`)
 Rent Manager has no per-unit route to change a unit: only `POST /Units` with a list. A row without `UnitID` CREATES a unit (the

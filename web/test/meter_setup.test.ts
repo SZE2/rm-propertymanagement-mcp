@@ -331,7 +331,7 @@ test("set_meter_type edits: retitle a line (undo puts it back), insert two subto
   // (b) a subtotal before Post: Post (3) moves to 4 first, then the new row at 3; one form lists both
   const n = s.posts.length;
   assert.match(await call("set_meter_type", { ...T, part: "calculation", result: "Sub1", expression: "A + B" }), /^DONE: 2 changes written and read back:\n1\. .*calculation row 32 position \(moved up for the new row\): '3\. Post = A \+ B \(round 2 Nearest\)' -> '4\. Post = A \+ B \(round 2 Nearest\)'\n2\. .*calculation row 3: added \(id \d+\)/);
-  assert.match(forms.at(-1)!, /^Rent Manager changes \(2\), please confirm all or none:\n1\. .*calculation row 32 position .*: 3\. Post = A \+ B .* -> 4\. Post = A \+ B .*\n2\. .*calculation row 3: \(nothing: a new entry\) -> 3\. Sub1 = A \+ B\n.*First this row moves up by one .*: Post\./s);
+  assert.match(forms.at(-1)!, /^Rent Manager changes \(2\), please confirm all or none:\n\| # .*\n\|---.*\n\| 1 \| .*calculation row 32 position.*\| 3\. Post = A \+ B .*\| 4\. Post = A \+ B .*\n\| 2 \| .*calculation row 3 +\| \(nothing: a new entry\) +\| 3\. Sub1 = A \+ B .*\n.*First this row moves up by one .*: Post\./s);
   assert.deepEqual(s.posts.slice(n).map((p) => p.body[0]), [{ MeterTypePlusCalculationID: 32, MeterTypeID: 7, VariableName: "Post", Calculation: "A + B", Round: 2, RoundingMethod: "Nearest", Description: "", SortOrder: 4 },
     { VariableName: "Sub1", Calculation: "A + B", SortOrder: 3, MeterTypeID: 7 }]);
   await call("set_meter_type", { ...T, part: "calculation", result: "Sub2", expression: "C * RateBlend('c')" });
@@ -393,7 +393,7 @@ test("set_meter_type steps: an insert in the middle moves every row up to the ga
   const { s, call, forms } = shaped();
   assert.match(await call("set_meter_type", { ...T, part: "calculation", result: "Mid", expression: "A * 2", order: 2 }), /^DONE: 3 changes written/);
   assert.deepEqual(s.posts.map((p) => [p.body[0].VariableName, p.body[0].SortOrder]), [["Post", 4], ["B", 3], ["Mid", 2]]);
-  assert.match(forms[0], /^Rent Manager changes \(3\).*\n1\. .*calculation row 32 position.*\n2\. .*calculation row 31 position.*\n3\. .*calculation row 2: \(nothing: a new entry\) -> 2\. Mid = A \* 2\n.*these rows move up by one .*: Post, B\./s);
+  assert.match(forms[0], /^Rent Manager changes \(3\).*\n\| 1 \| .*calculation row 32 position.*\n\| 2 \| .*calculation row 31 position.*\n\| 3 \| .*calculation row 2 +\| \(nothing: a new entry\) +\| 2\. Mid = A \* 2 .*\n.*these rows move up by one .*: Post, B\./s);
   assert.match(await call("set_meter_type", { ...T, part: "calculation", edit: "Mid", order: 9 }), /^NOT RUN: Post must stay the last row/);
   calc("Post")(s).SortOrder = 10;
   assert.match(await call("set_meter_type", { ...T, part: "calculation", edit: "Mid", order: 9 }), /^DONE: .* calculation row \d+ 'Mid' changed from '2\. Mid = A \* 2' to '9\. Mid = A \* 2'/);

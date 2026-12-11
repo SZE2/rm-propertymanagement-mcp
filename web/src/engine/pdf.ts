@@ -27,7 +27,7 @@ async function apiBytes(ctx: Ctx, p: string, params: Record<string, string>, raw
 
 const pad = (n: number) => String(n).padStart(2, "0");
 /** Collision-safe exclusive create in the user's out folder (same naming as save()). */
-function saveBytes(ctx: Ctx, label: string, data: Uint8Array, ext = "pdf"): string {
+export function saveBytes(ctx: Ctx, label: string, data: Uint8Array, ext = "pdf"): string {
   mkdirSync(ctx.outDir, { recursive: true });
   const base = label.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 80) || "result", d = ctx.now();
   const st = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;

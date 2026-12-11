@@ -12,8 +12,11 @@ import { inputRequired, inputResponse, type InputRequiredResult } from "@modelco
 import type { Ctx } from "./context.ts";
 import { NotRun, ToolError } from "./errors.ts";
 import { accessReport } from "./access.ts";
-import { dec, evaluate, NotEvaluable, type Var } from "./muplus.ts";
-import { METER_KEYS, PLUS_CHILD_KEYS, PLUS_KEYS, RATE_KEYS, RATE_STAMPS, RC_KEYS, RmError, SessionExpired, UNIT_KEYS } from "../rm.ts";
+import { dec, evaluate, evaluateRows, exact, fmt, NotEvaluable, q, straight, summary, type Q, type Var } from "./muplus.ts";
+import { statementPdf, type Detail } from "./statement_pdf.ts";
+import { saveBytes } from "./pdf.ts";
+import { fileHint, fileLines } from "./deliver.ts";
+import { CHARGE_COMMENT, CHARGE_EDIT_KEYS, METER_KEYS, PLUS_CHILD_KEYS, PLUS_KEYS, RATE_KEYS, RATE_STAMPS, RC_KEYS, RmError, SessionExpired, UNIT_KEYS } from "../rm.ts";
 
 type Field = { UserDefinedFieldID: number; Name: string; FieldType: string; ComboList?: string; PrecisionValue?: number; IsRequired?: boolean };
 type Json = Record<string, any>;
@@ -27,6 +30,8 @@ export type Reader = { get(path: string, params?: Record<string, string>): Promi
  *  route: the write goes to this route, not under the target (a child of a row the plan read as the target's; it must match the action's route);
  *  its items are sent as they are, without the parent key. */
 export type Change = { what: string; old: string | null; new: string; items: Json[]; revert?: Json; note?: string; marker?: string; route?: string;
+  /** after: changes made once this one read back as made (a posting's charge comments), each sent once, read back and logged; a string: one not proposed, and why. */
+  after?: () => Promise<(Change | string | null)[]>;
   check(r: Reader, status?: number, text?: string): Promise<{ ok: boolean; seen: string; ref?: number; say?: string; more?: string; nothing?: true; made?: true }> };   // note: more lines for the form; text: the write's answer; more: lines after DONE; made: the read-back proves it written even after an error answer
 export type Plan = { noop?: string; done?: string; changes: Change[] };   // noop/done may keep the one change: a batch lists it as already set
 /** kinds: the kind argument's values and their collection ("tenant" -> "Tenants").
@@ -56,6 +61,8 @@ export const WRITE_INSTRUCTIONS = "\nWRITES (limited test, test property only): 
   "set_market_rent sets a unit's market rent from a date, today or later (call market_rent first for the unit's history). " +
   "set_unit_field changes ONE of a unit's Comment, Bedrooms, Bathrooms or SquareFootage. " +
   "set_custom_fields changes 2 to 25 custom fields of tenants, units, properties or prospects with one confirmation, written one at a time in order; a reply starting PARTLY WRITTEN means some rows were written and some not (it says which). " +
+  "write_batch makes 2 to 25 changes with ONE confirmation: items [{tool, args}] naming single-row write tools (set_custom_field, add_note, set_market_rent, set_unit_field, post_charge, credit_tenant, set_recurring_charge, set_meter_reading, add_meter) and their arguments, mixed tools allowed; whenever the user asks for several changes in one request, collect them into one write_batch (guide: skill://batch-or-single/SKILL.md), never one confirmation per change, and never add changes the user did not ask for. " +
+  "write_batch also takes, instead of items, property (ONE writable PropertyID), all ('units' or 'current_tenants'), tool (set_custom_field or add_note) and args for the same change on every such record (at most 100); one property per confirmation, never several or the whole portfolio. post_utility_readings, comment_utility_charges, set_meter_type and undo_last_write are never batched. " +
   "post_charge (only when money writes are switched on) posts ONE charge dated today to a tenant; the user confirms and types the amount again, and this server cannot undo it. " +
   "credit_tenant (money, like post_charge) gives ONE credit dated today to a tenant, lowering the balance; this server cannot undo it. " +
   "set_recurring_charge (money) adds a tenant's recurring charge (Frequency 1) from a future month's first day, changes its amount, or ends it (sets a To date; never deletes); add and amount ask for the amount again. " +
@@ -63,8 +70,9 @@ export const WRITE_INSTRUCTIONS = "\nWRITES (limited test, test property only): 
   "set_meter_type adds or edits ONE part of an MU-Plus meter type (part uom, rate_variable, rate, calculation or statement_field; with edit: an existing row; nothing is deleted) or sets its comment (part comment). " +
   "set_meter_reading enters or corrects ONE meter's current reading and date (call meters first for the id); set_meter_readings does 2 to 25 with one confirmation; nothing is posted or billed. " +
   "post_charges (money) posts 2 to 25 charges like post_charge in one form; the user types the total again; a reply starting PARTLY WRITTEN says which were posted. " +
-  "post_utility_readings (money) posts the entered readings of one listed utility at one property as charges dated today (one posting; the user types the expected total again; this server cannot roll it back). " +
-  "undo_last_write puts back the value this server's last custom field, unit field, meter reading or recurring charge amount / end date write (or whole set_custom_fields batch) replaced (not notes, market rent, charges or credits). " +
+  "post_utility_readings (money) posts the entered readings of one listed utility at one property as charges dated today (one posting; the user types the expected total again; this server cannot roll it back); then it sets each new charge's comment to a one-line summary (a 'POSTED; comment not set' line: posted, never post again; comment_utility_charges sets it later). " +
+  "submeter_statement (read-only) makes a tenant statement PDF per tenant for a month with the itemised utility detail. " +
+  "undo_last_write puts back the value this server's last custom field, unit field, meter reading or recurring charge amount / end date write (or a whole set_custom_fields or write_batch batch whose rows are all undoable) replaced (not notes, market rent, charges or credits). " +
   "The user confirms every write in a form; never say a write was made unless the reply starts with DONE (ALREADY WRITTEN: it was there before, nothing was sent).";
 const READ_TOOLS = [
   { name: "custom_fields", title: "Custom fields and formats",
@@ -100,6 +108,9 @@ async function get(ctx: Ctx, p: string, params: Record<string, string> = {}): Pr
   return JSON.parse(r.text);
 }
 const choices = (f: Field) => (f.ComboList ?? "").split("|").map((s) => s.trim()).filter(Boolean);
+/** Definitions (field lists, note categories) read once per write call: a batch of 100 rows plans each row up to three times. */
+const DEFS = /^\/(\w+\/UserDefinedFields|HistoryCategories)$/;
+const once = (r: Reader): Reader => { const m = new Map<string, Promise<any>>(), get: Reader["get"] = (p, params = {}) => { if (!DEFS.test(p)) return r.get(p, params); const k = p + JSON.stringify(params); if (!m.has(k)) m.set(k, r.get(p, params)); return m.get(k)!; }; return { ...r, get }; };
 const reader = (ctx: Ctx): Reader => ({ get: (p, params = {}) => get(ctx, p, params), now: () => ctx.now(), setting: (k) => (k.startsWith("RM_WRITE_") ? ctx.env[k] : undefined) });
 const fields = async (r: Reader, coll: string): Promise<Field[]> => (await r.get(`/${coll}/UserDefinedFields`, { pageSize: "1000", ...(coll === "Prospects" ? { embeds: "ProspectUserDefinedFieldLink" } : {}) })) ?? [];
 /** A prospect field linked to a tenant field with IsSynchronized changes tenants too (spec: ProspectUserDefinedFieldLinkModel). null = the link cannot be read.
@@ -210,34 +221,48 @@ function collectionBody(a: Action, ch: Change, t: Target): Json[] {
   return [it];
 }
 
+const CELL = 48;
+/** A batch form's rows as a Markdown table that still reads as plain text: cells padded, "|" escaped (a value cannot make a column).
+ *  A cell longer than CELL is cut and marked [n]; each distinct full text is listed once under the table, so nothing is cut silently. */
+export function table(head: string[], rows: string[][]): string {
+  const full: string[] = [], esc = (s: string) => s.replace(/\|/g, "\\|");
+  const cell = (v: string) => { if (v.length <= CELL) return esc(v); const n = (full.indexOf(v) + 1) || full.push(v); return `${esc(v.slice(0, CELL - 8))}... [${n}]`; };
+  const body = rows.map((r) => r.map(cell)), w = head.map((h, j) => Math.max(h.length, ...body.map((r) => r[j].length)));
+  const line = (r: string[]) => `| ${r.map((c, j) => c.padEnd(w[j])).join(" | ")} |`;
+  return [line(head), `|${w.map((n) => "-".repeat(n + 2)).join("|")}|`, ...body.map(line)].join("\n") +
+    (full.length ? `\nCells ending in ... [n] are shortened; the full text of each:\n${full.map((v, i) => `[${i + 1}] ${v}`).join("\n")}` : "");
+}
+
 /** One write action, start to end: per row the target, allow-list and the action's plan; one form; per row one write, the read-back, the log.
  *  rows: one row (an object) or a batch (a list: one form, all or none, written in order, the first failure stops the rest).
  *  An undo passes expect (per row, the value the undone write left: anything else now means it was changed since), undoOf (that write's ts) and the form's title. */
-export async function runWrite(ctx: Ctx, a: Action, rows: Json[] | Json, responses: Record<string, unknown> | undefined, o: { expect?: string[]; undoOf?: string; title?: string } = {}): Promise<string | InputRequiredResult> {
+export async function runWrite(ctx: Ctx, a: Action, rows: Json[] | Json, responses: Record<string, unknown> | undefined, o: { expect?: string[]; undoOf?: string; title?: string; skipDone?: true; acts?: Action[] } = {}): Promise<string | InputRequiredResult> {
   if (!ctx.rmWrite) throw new NotRun("writes are off (RM_WRITE is not 1).");
-  if (Array.isArray(rows) && a.retype && !a.batch) throw new NotRun(`${a.name} writes one row at a time (the amount is typed again for each).`);
-  const write = ctx.rmWrite, r = reader(ctx), all: { args: Json; t: Target; ch: Change; head: string; skip?: string }[] = [];
+  if (Array.isArray(rows) && !o.acts && a.retype && !a.batch) throw new NotRun(`${a.name} writes one row at a time (the amount is typed again for each).`);
+  const write = ctx.rmWrite, r = once(reader(ctx)), all: { args: Json; t: Target; ch: Change; head: string; act: Action; skip?: string }[] = [], there: string[] = [];   // there: skipDone rows found already written
   let many = Array.isArray(rows);
   for (const [i, args] of (Array.isArray(rows) ? rows : [rows]).entries()) {
+    const A = o.acts?.[i] ?? a;   // write_batch: each row its own action
     try {
-      const coll = a.kinds[args.kind], id = Number(args.id);
-      if (!coll || !Number.isInteger(id) || id < 1) throw new NotRun(`kind must be ${Object.keys(a.kinds).join(", ")}; id the record's id (a whole number)`);
-      const sc = a.scope ?? { key: "PropertyID", setting: "RM_WRITE_PROPERTIES", noun: "property" };
-      const rec = await get(ctx, `/${coll}/${id}`, { fields: `${a.label ? a.label.fields : "Name"},${sc.key}` });
+      const coll = A.kinds[args.kind], id = Number(args.id);
+      if (!coll || !Number.isInteger(id) || id < 1) throw new NotRun(`kind must be ${Object.keys(A.kinds).join(", ")}; id the record's id (a whole number)`);
+      const sc = A.scope ?? { key: "PropertyID", setting: "RM_WRITE_PROPERTIES", noun: "property" };
+      const rec = await get(ctx, `/${coll}/${id}`, { fields: `${A.label ? A.label.fields : "Name"},${sc.key}` });
       if (!rec) throw new NotRun(`No ${args.kind} ${id} (or this login cannot see it).`);
-      const sid = Number(rec[sc.key]) || 0, t: Target = { kind: args.kind, coll, id, name: a.label ? a.label.name(rec) : String(rec.Name ?? ""), propertyId: a.scope ? 0 : sid, scope: `${sc.noun} ${sid}` };
+      const sid = Number(rec[sc.key]) || 0, t: Target = { kind: args.kind, coll, id, name: A.label ? A.label.name(rec) : String(rec.Name ?? ""), propertyId: A.scope ? 0 : sid, scope: `${sc.noun} ${sid}` };
       const allowed = new Set(String(ctx.env[sc.setting] ?? "").split(",").map((s) => s.trim()).filter(Boolean));
-      if (a.scope && (!sid || !allowed.has(String(sid)))) throw new NotRun(`${t.kind} ${id} is ${sc.noun} ${sid || "(none)"}, which is not listed in ${sc.setting} (empty: every ${sc.noun} write is refused).`);
+      if (A.scope && (!sid || !allowed.has(String(sid)))) throw new NotRun(`${t.kind} ${id} is ${sc.noun} ${sid || "(none)"}, which is not listed in ${sc.setting} (empty: every ${sc.noun} write is refused).`);
       if (!sid || !allowed.has(String(sid))) throw new NotRun(`${t.kind} ${id} is on property ${sid || "(none)"}, which is not a test property. Writes are limited to the properties listed in RM_WRITE_PROPERTIES.`);
-      const plan = await a.plan(r, t, args), head = `${t.kind} ${id} ${many ? JSON.stringify(t.name) : `"${t.name}"`}`;   // read right before the write on the confirmed call; a batch escapes the name (see one())
+      const plan = await A.plan(r, t, args), head = `${t.kind} ${id} ${many ? JSON.stringify(t.name) : `"${t.name}"`}`;   // read right before the write on the confirmed call; a batch escapes the name (see one())
       if (!many && plan.noop) return `NO CHANGE: ${head}: ${plan.noop}`;
       if (!many && plan.done) return `ALREADY WRITTEN: ${head}: ${plan.done}`;
-      if (!plan.changes.length && plan.done) throw new NotRun(`${head}: already written: ${plan.done} Leave this row out`);   // a batch row with nothing to list (a charge found by its marker)
-      if (plan.changes.length !== 1 && !(a.steps && !many && plan.changes.length > 1)) throw new ToolError(`${a.name} proposed ${plan.changes.length} changes; one is supported`);
+      // a batch row with nothing to list (a charge or note found by its marker); a whole-property batch names it instead, so it can be run again after a partial write
+      if (!plan.changes.length && plan.done) { if (o.skipDone && many) { there.push(`${head} ${plan.done.replace(/\.$/, "")}`); continue; } throw new NotRun(`${head}: already written: ${plan.done} Leave this row out`); }
+      if (plan.changes.length !== 1 && !(A.steps && !many && plan.changes.length > 1)) throw new ToolError(`${A.name} proposed ${plan.changes.length} changes; one is supported`);
       // any sent attempt of this marked entry, whatever its read-back said, blocks it (a privilege refusal that left nothing is flagged refused)
       const mk = plan.changes[0].marker, sent = mk === undefined ? undefined : logLines(ctx).filter((l) => l.marker === mk && l.result !== "declined" && !l.refused).at(-1);
-      if (sent) throw new NotRun(`this same ${plan.changes[0].what} was sent before (${sent.ts}, result ${sent.result}, id ${sent.ref ?? "unknown"}). ${a.single ? "Check the posting in Rent Manager; the same readings are never sent again." : "Check the tenant's ledger in Rent Manager; to post another, change the comment."}`);
-      for (const ch of plan.changes) all.push({ args, t, ch, head, skip: plan.noop ?? plan.done });
+      if (sent) throw new NotRun(`this same ${plan.changes[0].what} was sent before (${sent.ts}, result ${sent.result}, id ${sent.ref ?? "unknown"}). ${A.single ? "Check the posting in Rent Manager; the same readings are never sent again." : "Check the tenant's ledger in Rent Manager; to post another, change the comment."}`);
+      for (const ch of plan.changes) all.push({ args, t, ch, head, act: A, skip: plan.noop ?? plan.done });
     } catch (e) { throw many && e instanceof NotRun ? new NotRun(`row ${i + 1}: ${e.message.replace(/\.$/, "")}. Nothing was proposed.`) : e; }
   }
   many ||= all.length > 1;   // a steps plan is written like a batch: one form, in order, each step re-planned and read back
@@ -247,16 +272,16 @@ export async function runWrite(ctx: Ctx, a: Action, rows: Json[] | Json, respons
   all.forEach(({ t, ch }, i) => { if (o.expect && ch.old !== o.expect[i]) throw new NotRun(`${t.kind} ${t.id} ${ch.what} now reads '${ch.old}', not '${o.expect[i]}' as the write of ${o.undoOf} left it: it was changed since. Nothing was undone.`); });
   // a value or name with a line break (or other control character) is shown quoted, so it cannot look like more rows of the form
   const go = all.filter((x) => !x.skip), one = (v: string) => (many && /[\x00-\x1f\x7f]/.test(v) ? JSON.stringify(v) : v);
-  const sets = all.filter((x) => x.skip).map((x) => `${x.t.kind} ${x.t.id} ${one(x.ch.what)} is '${one(String(x.ch.old))}'`), already = sets.length ? `Already set, not written: ${sets.join("; ")}` : "";
+  const sets = [...all.filter((x) => x.skip).map((x) => `${x.t.kind} ${x.t.id} ${one(x.ch.what)} is '${one(String(x.ch.old))}'`), ...there], already = sets.length ? `Already set, not written: ${sets.join("; ")}` : "";
   if (!go.length) return `NO CHANGE: every row is already set. ${already}`;
   // a money batch: the person types the TOTAL again (whole cents), and the total has its own limit
-  const sum = go.reduce((s, x) => { const v = a.retype?.(x.ch); return v == null ? s : (s ?? 0) + (cents(v) ?? NaN); }, null as number | null);
+  const sum = go.reduce((s, x) => { const v = x.act.retype?.(x.ch); return v == null ? s : (s ?? 0) + (cents(v) ?? NaN); }, null as number | null);
   if (many && sum !== null) {
     const max = cents(ctx.env.RM_WRITE_MAX_TOTAL ?? "1000");
     if (max === null) throw new NotRun("RM_WRITE_MAX_TOTAL in .env is not an amount (e.g. 1000).");
     if (!(sum <= max)) throw new NotRun(`the total ${fromCents(sum)} is above this test's limit of ${fromCents(max)} for one batch (RM_WRITE_MAX_TOTAL). Nothing was proposed.`);
   }
-  const sig = many ? [a.name, go.map((x) => [x.t.coll, x.t.id, x.ch.what, x.ch.old, x.ch.new])] : [a.name, go[0].t.coll, go[0].t.id, [[go[0].ch.what, go[0].ch.old, go[0].ch.new]]], base = hash(sig, 16);
+  const sig = many ? [a.name, go.map((x) => [...(o.acts ? [x.act.name] : []), x.t.coll, x.t.id, x.ch.what, x.ch.old, x.ch.new])] : [a.name, go[0].t.coll, go[0].t.id, [[go[0].ch.what, go[0].ch.old, go[0].ch.new]]], base = hash(sig, 16);
   // No await from here to busy.add: the key (with the attempt count) and the in-flight check are one step. undoOf: an undo's approval fits nothing else.
   const key = "confirm_" + hash([...sig, attempts(ctx, base), ...(o.undoOf ? [o.undoOf] : [])], 16), ans = inputResponse(responses, key);
   const again = many ? (sum === null ? null : fromCents(sum)) : a.retype?.(go[0].ch) ?? null, last = go.every((x) => x.ch.revert) ? "" : " This server cannot undo it.", what = many ? "total" : "amount";
@@ -264,14 +289,16 @@ export async function runWrite(ctx: Ctx, a: Action, rows: Json[] | Json, respons
   if (ans.kind !== "elicit")
     return inputRequired({ inputRequests: { [key]: inputRequired.elicit({
       message: `${o.title ? o.title + "\n" : ""}` + (many ? `Rent Manager changes (${go.length}), please confirm all or none:\n` +
-        go.map((x, i) => `${i + 1}. ${x.head} (${x.t.scope}): ${one(x.ch.what)}: ${now(x.ch.old)} -> ${next(x.ch.new)}${x.ch.note ? `\n   ${x.ch.note.replace(/\n/g, "\n   ")}` : ""}`).join("\n")
+        table(["#", "record", "change", "now", "new"], go.map((x, i) => [String(i + 1), `${x.head} (${x.t.scope})`, one(x.ch.what), now(x.ch.old), next(x.ch.new)]))
+        + go.map((x, i) => (x.ch.note ? `\nRow ${i + 1}:\n   ${x.ch.note.replace(/\n/g, "\n   ")}` : "")).join("")
         + (already ? `\n${already}` : "") + (again !== null ? `\nTotal: ${again}` : "") + "\nThey are written one at a time in this order; the first that fails stops the rest."
-        : `Rent Manager change, please confirm:\n${go[0].head} (${go[0].t.scope})\n${cap(go[0].ch.what)}\nNow: ${now(go[0].ch.old)}\nNew: ${next(go[0].ch.new)}`) + (a.collectionPost ? `\nThe whole ${go[0].t.kind} row is sent back as read (${Object.keys(go[0].ch.items[0] ?? {}).length} fields), Rent Manager replaces the row.` : "")
+        : `Rent Manager change, please confirm:\n${go[0].head} (${go[0].t.scope})\n${cap(go[0].ch.what)}\nNow: ${now(go[0].ch.old)}\nNew: ${next(go[0].ch.new)}`) + (a.collectionPost && !o.acts ? `\nThe whole ${go[0].t.kind} row is sent back as read (${Object.keys(go[0].ch.items[0] ?? {}).length} fields), Rent Manager replaces the row.` : "")
+        + (o.acts && go.some((x) => x.act.collectionPost) ? `\nRow${go.filter((x) => x.act.collectionPost).length > 1 ? "s" : ""} ${go.flatMap((x, i) => (x.act.collectionPost ? [i + 1] : [])).join(", ")}: the whole row is sent back as read, Rent Manager replaces the row.` : "")
         + (!many && go[0].ch.note ? `\n${go[0].ch.note}` : "") + (again !== null ? `\nType the ${what} again to confirm it.${last}` : ""),
       // the retyped amount has no default: only the person can fill it (the SDK does not check the answer: runWrite does)
       requestedSchema: { type: "object", properties: { confirm: { type: "boolean", title: many ? `Write these ${go.length} changes to Rent Manager` : "Write this change to Rent Manager", default: false },
         ...(again !== null ? { amount: { type: "string", title: `Type the ${what} again`, minLength: 1, maxLength: 12 } } : {}) }, required: again !== null ? ["confirm", "amount"] : ["confirm"] } }) } });
-  const W = go.map(({ args, t, ch, head }, i) => ({ args, t, ch, head, entry: { key, base, action: a.name, kind: t.kind, id: t.id, what: ch.what, old: ch.old, new: ch.new, ...(ch.revert ? { revert: ch.revert } : {}), ...(ch.marker ? { marker: ch.marker } : {}),
+  const W = go.map(({ args, t, ch, head, act }, i) => ({ args, t, ch, head, act, entry: { key, base, action: act.name, kind: t.kind, id: t.id, what: ch.what, old: ch.old, new: ch.new, ...(ch.revert ? { revert: ch.revert } : {}), ...(ch.marker ? { marker: ch.marker } : {}),
     ...(o.undoOf ? { undoOf: o.undoOf } : {}), ...(many ? { batch: key, row: i + 1, of: go.length } : {}) } }));
   if (ans.action !== "accept" || (ans.content as Json | undefined)?.confirm !== true) {
     for (const w of W) log(ctx, { ...w.entry, result: "declined" });
@@ -284,7 +311,7 @@ export async function runWrite(ctx: Ctx, a: Action, rows: Json[] | Json, respons
   if (busy.has(key)) throw new NotRun("this same change is being written right now; nothing more was sent.");
   busy.add(key);
   try {
-    const P = W.map(({ t, ch }) => {
+    const P = W.map(({ t, ch, act: a }) => {
       if (ch.route !== undefined) { if (!a.route?.test(ch.route)) throw new ToolError(`${a.name}: write path ${ch.route} is not one this action writes to; nothing was sent.`); return ch.route; }
       const p = a.path(t.coll, t.id);
       const want = a.createIn ?? (a.collectionPost ? `/${t.coll}` : undefined);
@@ -293,7 +320,7 @@ export async function runWrite(ctx: Ctx, a: Action, rows: Json[] | Json, respons
     });
     /** One POST, its answer, the read-back, one log line. Returns, never throws, once the POST was sent: a batch reports every row. */
     const put = async (w: (typeof W)[0], ch: Change, p: string): Promise<{ ok: boolean; text: string; seen?: string; ref?: number; more?: string; logged: boolean }> => {
-      const body = a.collectionPost || a.createIn ? collectionBody(a, ch, w.t) : ch.route !== undefined ? (a.single ? ch.items[0] : ch.items) : ch.items.map((i) => ({ ...i, [a.parentKey]: w.t.id }));
+      const a = w.act, body = a.collectionPost || a.createIn ? collectionBody(a, ch, w.t) : ch.route !== undefined ? (a.single ? ch.items[0] : ch.items) : ch.items.map((i) => ({ ...i, [a.parentKey]: w.t.id }));
       let res: { status: number; text: string };
       try { res = await write(p, body); }
       catch (e) {
@@ -326,16 +353,16 @@ export async function runWrite(ctx: Ctx, a: Action, rows: Json[] | Json, respons
       return (ch.old === null ? `DONE: ${head} ${ch.what} added (confirmed by the user, read back from Rent Manager; id ${c.ref}).`
         : `DONE: ${head} ${ch.what} changed from '${ch.old}' to '${c.seen}' (confirmed by the user, read back from Rent Manager).`) +
         (c.logged ? "" : " WARNING: the write happened, but local/write_log.jsonl did not record it, so undo_last_write will not know about it.") +
-        (a.money && !ch.revert ? ` ${a.noUndo?.(ch) ?? "This server cannot undo or void it; to remove it, reverse it in Rent Manager."}` : "") + (c.more ? `\n${c.more}` : "");
+        (a.money && !ch.revert ? ` ${a.noUndo?.(ch) ?? "This server cannot undo or void it; to remove it, reverse it in Rent Manager."}` : "") + (c.more ? `\n${c.more}` : "") + (ch.after ? await followUps(ctx, ch.after) : "");
     }
-    const tail = a.money && W.some((w) => !w.ch.revert) ? "\nThis server cannot undo or void what it wrote; to remove a row, reverse it in Rent Manager." : "";
+    const tail = W.some((w) => w.act.money && !w.ch.revert) ? "\nThis server cannot undo or void what it wrote; to remove a row, reverse it in Rent Manager." : "";
     const out: [boolean, string, string][] = [];
     let stop = false, maybe = false;
     for (const [i, w] of W.entries()) {
       const tag = `${i + 1}. ${w.head} ${one(w.ch.what)}`, was = w.ch.old === null ? null : one(w.ch.old);   // null: a new entry
       if (stop) { out.push([false, tag, was === null ? "NOT SENT" : `NOT SENT (still '${was}')`]); continue; }
       // re-read right before this row's write: the plan again, so the body is built from what Rent Manager holds now
-      const fresh = await a.plan(r, w.t, w.args).then((p) => p.changes[0], (e) => (e as Error).message);
+      const fresh = await w.act.plan(r, w.t, w.args).then((p) => p.changes[0], (e) => (e as Error).message);
       if (typeof fresh === "string" || !fresh || fresh.old !== w.ch.old || fresh.new !== w.ch.new || fresh.what !== w.ch.what) {
         out.push([false, tag, `NOT SENT: ${typeof fresh === "string" ? fresh : !fresh ? "it can no longer be proposed (already written?)" : fresh.old !== w.ch.old ? `it now reads '${one(String(fresh.old))}', not '${was}' as the form showed`
           : `it would now write '${one(fresh.new)}', not '${one(w.ch.new)}' as the form showed`}`]); stop = true; continue;
@@ -351,6 +378,37 @@ export async function runWrite(ctx: Ctx, a: Action, rows: Json[] | Json, respons
     throw new Partly(`${n || maybe ? "PARTLY WRITTEN" : "NOT WRITTEN"}: ${n} of ${W.length} changes written and read back; the first failure stopped the rest:\n` +
       out.map(([ok, t, s]) => `${t}: ${ok ? "written: " : ""}${s}`).join("\n") + (n || maybe ? tail : ""));
   } finally { busy.delete(key); }
+}
+
+/** A confirmed write's follow-up changes (a posting's charge comments), after it read back as made: each sent once (never retried), read back,
+ *  logged as comment_utility_charges. Never throws: the main write is done and logged, so whatever happens here is a line of the reply. */
+async function followUps(ctx: Ctx, after: () => Promise<(Change | string | null)[]>): Promise<string> {
+  const r = reader(ctx), out: string[] = [];
+  let list: (Change | string | null)[];
+  try { list = await after(); } catch (e) { return `\nPOSTED; comments not set: ${(e as Error).message}`; }
+  let stop = false;   // the first comment that is not a clean write stops the rest (a whole-row edit that misbehaves hits one charge, not all)
+  for (const f of list) {
+    if (f === null) continue;   // already that text
+    if (stop) { out.push(`POSTED; comment not sent: ${typeof f === "string" ? f : f.what} (stopped after the failure above)`); continue; }
+    if (typeof f === "string") { out.push(`POSTED; comment not set: ${f}`); continue; }
+    const tid = Number(/^\/Tenants\/(\d+)\/Charges$/.exec(f.route ?? "")?.[1]), e = { action: "comment_utility_charges", kind: "tenant", id: tid, what: f.what, old: f.old, new: f.new };
+    if (!tid) { out.push(`POSTED; comment not set: ${f.what}: write path ${f.route} is not a tenant's charges`); continue; }
+    let res: { status: number; text: string };
+    try { res = await ctx.rmWrite!(f.route!, f.items); }
+    catch (err) {
+      stop = true;
+      if (err instanceof RmError) { out.push(`POSTED; comment not set: ${f.what}: ${err.message}`); continue; }   // refused before it left: not an attempt
+      const c = await f.check(r).catch(() => undefined);
+      log(ctx, { ...e, after: c?.seen ?? "unknown (could not read it back)", result: "no answer" });
+      out.push(`POSTED; comment not set (no answer from Rent Manager; it MAY be set): ${f.what} now reads '${c?.seen ?? "unknown"}'`); continue;
+    }
+    const c = await f.check(r, res.status, res.text).catch((x) => ({ ok: false, seen: `unknown (could not read it back: ${(x as Error).message})` }));
+    const ok = res.status >= 200 && res.status < 300 && c.ok;
+    log(ctx, { ...e, after: c.seen, ref: (c as { ref?: number }).ref, status: res.status, result: ok ? "written" : "failed" });
+    stop = !ok;
+    out.push(ok ? `${cap(f.what)} set (read back): '${c.seen}'` : `POSTED; comment not set: ${f.what}: Rent Manager answered HTTP ${res.status}; it reads '${c.seen}'.${/ALSO CHANGED|not the same|balance changed/.test(String(c.seen)) ? " CHECK THAT CHARGE IN RENT MANAGER." : ""} ${res.text.slice(0, 300)}`.trim());
+  }
+  return out.length ? `\n${out.join("\n")}` : "";
 }
 
 const setCustomField: Action = {
@@ -1223,6 +1281,54 @@ const SET_METER_TYPE_TOOL = { name: "set_meter_type", title: "Set up an MU-Plus 
     required: ["id", "part"], additionalProperties: false },
   annotations: { title: "Set up an MU-Plus meter type", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true } };
 
+// ---- an MU-Plus type this server computes exactly (post_utility_readings' preview, the charge comment, submeter_statement)
+type MuType = { id: number; name: string; comment: string; rows: Json[]; vars: Var[]; fields: Json[]; uom: number; unit: string };
+/** The type's rows, rate variables, statement fields and unit of measure; NotEvaluable for a type whose charge cannot be computed exactly. */
+async function muType(r: Reader, id: number): Promise<MuType> {
+  const mt = (await r.get(`/MeterTypesPlus/${id}`, { fields: "MeterTypeID,Name,Comments,IsMUPlus,DateRangeOptions,MinimumCharge,IsPerDay,DefaultUoM,BillingUoM" })) as Json | null;
+  if (!mt || mt.MeterTypeID !== id || mt.IsMUPlus !== true) throw new NotEvaluable(`meter type ${id} is not an MU-Plus type (a standard type is not previewed)`);
+  if (mt.DateRangeOptions !== "DayAfterPreviousReadThroughCurrentRead") throw new NotEvaluable(`meter type ${id}'s date range is ${mt.DateRangeOptions}`);
+  if (Number(mt.MinimumCharge ?? 0) !== 0 || mt.IsPerDay !== false) throw new NotEvaluable(`meter type ${id} has a minimum charge or is per day`);
+  if (mt.DefaultUoM !== mt.BillingUoM) throw new NotEvaluable(`meter type ${id} reads and bills in different units`);
+  const s = await plusSnap(r, id), uoms = ((await r.get("/UtilityUnitOfMeasures", { fields: "UtilityUnitOfMeasureID,Name", pageSize: "1000" }).catch(() => null)) ?? []) as Json[];
+  const un = String(uoms.find((x) => x.UtilityUnitOfMeasureID === mt.DefaultUoM)?.Name ?? "").trim();
+  return { id, name: String(mt.Name ?? "").trim(), comment: String(mt.Comments ?? "").trim(), rows: s.calcs, fields: s.fields, uom: Number(mt.DefaultUoM),
+    unit: /\(([^)]+)\)\s*$/.exec(un)?.[1] ?? (un || "units"),   // "Kilo-Watt Hour (kWh)" -> kWh
+    vars: s.vars.map((v) => ({ name: String(v.Name), rates: v.MeterTypePlusRates.map((y: Json) => ({ date: day(y.Date), rate: y.StandardRate })) })) };
+}
+/** Consumption = current - previous reading, exactly. */
+const usageOf = (cur: unknown, prev: unknown): Q => { const c = dec(cur), pv = dec(prev); return q(c.n * pv.d - pv.n * c.d, c.d * pv.d); };
+
+// ---- a utility charge's comment (unproven: whole-row edit of a posted charge). Only a charge a utility posting made, of that tenant, unit and
+// listed property and of the utility's charge type, whose comment is empty; sent back whole (every scalar field as read, with fields named so
+// defaults come back) with only Comment changed; read back field by field, the tenant's charges and balance unchanged.
+const CHARGE_READ = [...CHARGE_EDIT_KEYS, ...SERVER_KEYS].join(",");
+async function commentChange(r: Reader, o: { cid: number; tid: number; unit: number; p: number; type: number; amt: number; text: string }): Promise<Change | null> {
+  if (!CHARGE_COMMENT.test(o.text)) throw new NotRun(`the comment '${o.text}' is not one line of up to 200 characters after the marker`);
+  const read = async () => (await r.get(`/Charges/${o.cid}`, { fields: CHARGE_READ })) as Json | null, x = await read();
+  if (!x || x.ChargeID !== o.cid) throw new NotRun(`charge ${o.cid} cannot be read`);
+  const why = [x.AccountID !== o.tid && `tenant ${x.AccountID}, not ${o.tid}`, x.UnitID !== o.unit && `unit ${x.UnitID}, not ${o.unit}`, x.PropertyID !== o.p && `property ${x.PropertyID}, not ${o.p}`,
+    x.ChargeTypeID !== o.type && `charge type ${x.ChargeTypeID}, not the utility's ${o.type}`, cents(String(x.Amount)) !== o.amt && `amount ${x.Amount}, not ${fromCents(o.amt)}`].filter(Boolean);
+  if (why.length) throw new NotRun(`charge ${o.cid} is ${why.join("; ")}`);
+  const now = String(x.Comment ?? "");
+  if (now === o.text) return null;
+  if (now.trim()) throw new NotRun(`charge ${o.cid} already has a comment ('${now}'); it is not replaced`);
+  const date = day(x.TransactionDate), body = Object.fromEntries(CHARGE_EDIT_KEYS.filter((k) => x[k] != null).map((k) => [k, k === "Comment" ? o.text : x[k]]));
+  const ids = async () => (((await r.get(`/Tenants/${o.tid}/Charges`, { filters: `TransactionDate,ge,${date}`, fields: "ChargeID,TransactionDate", pageSize: "1000" })) ?? []) as Json[]).map((y) => y.ChargeID as number).sort();
+  const bal = async () => cents(String(await r.get(`/Tenants/${o.tid}/Balance`)), true), ids0 = JSON.stringify(await ids()), bal0 = await bal();
+  return { what: `comment of charge ${o.cid}`, old: now, new: o.text, items: [body], route: `/Tenants/${o.tid}/Charges`,
+    check: async () => {
+      const y = await read(), bad: string[] = [];
+      if (!y) return { ok: false, seen: "(charge not found)" };
+      const changed = [...CHARGE_EDIT_KEYS, "CreateDate", "CreateUserID"].filter((k) => k !== "Comment" && JSON.stringify(y[k] ?? null) !== JSON.stringify(x[k] ?? null));
+      if (changed.length) bad.push(`ALSO CHANGED: ${changed.join(", ")}`);
+      if (JSON.stringify(await ids()) !== ids0) bad.push(`the tenant's charges from ${date} on are not the same as before (a new charge?)`);
+      if (await bal() !== bal0) bad.push("the tenant's balance changed");
+      const seen = String(y.Comment ?? "");
+      return { ok: seen === o.text && !bad.length, seen: seen + (bad.length ? `; ${bad.join("; ")}` : ""), ref: o.cid };
+    } };
+}
+
 // ---- posting utility readings (money, unproven): ONE call of the workflow endpoint POST /Utilities/PostUtilities (body: PostUtilityModel, read
 // live from the API's ModelInformation), never retried. The utility must be in RM_WRITE_UTILITIES and the property in RM_WRITE_PROPERTIES.
 // A rollback exists in the API (Postings/RollbackPosting): never called, never offered.
@@ -1235,7 +1341,7 @@ const postUtilityReadings: Action = {
   retype: (ch) => TOTALS.get(ch) ?? "(no total)",   // never null: a posting always asks for its total ("(no total)" can never be typed)
   noUndo: () => "This server cannot roll a posting back; that is done in Rent Manager.",
   tool: { title: "Post utility readings (asks the user to confirm and type the total again)",
-    description: "Rent Manager WRITE (money): post the entered meter readings of ONE utility (listed in this server's RM_WRITE_UTILITIES) at ONE property (listed in RM_WRITE_PROPERTIES) as charges to the units' current tenants, in one posting dated today. units: the UnitIDs to post (default: every unit of that property with a current reading newer than its previous one for the utility; at most 25). memo: optional text sent with the posting (where Rent Manager shows it is not known; not in the charge's comment). Before anything is sent the server reads every meter, the units' tenants and the meter type, and computes each unit's charge exactly; a unit that is pending, in approval, not a standard reading, vacant, had a lease change in the reading period, or whose meter type cannot be previewed exactly, is refused. The user is shown one line per unit (tenant, previous -> current, consumption, expected charge) and the total, must confirm AND type the total again. Invoices are not created and zero charges are not posted. It is sent once and never retried; afterwards the posting, each tenant's new charge and balance and the meters are read back and any difference from the preview is reported. This server cannot roll a posting back; that is done in Rent Manager.",
+    description: "Rent Manager WRITE (money): post the entered meter readings of ONE utility (listed in this server's RM_WRITE_UTILITIES) at ONE property (listed in RM_WRITE_PROPERTIES) as charges to the units' current tenants, in one posting dated today. units: the UnitIDs to post (default: every unit of that property with a current reading newer than its previous one for the utility; at most 25). memo: optional text sent with the posting (where Rent Manager shows it is not known; not in the charge's comment). Before anything is sent the server reads every meter, the units' tenants and the meter type, and computes each unit's charge exactly; a unit that is pending, in approval, not a standard reading, vacant, had a lease change in the reading period, or whose meter type cannot be previewed exactly, is refused. The user is shown one line per unit (tenant, previous -> current, consumption, expected charge) and the total, must confirm AND type the total again. Invoices are not created and zero charges are not posted. It is sent once and never retried; afterwards the posting, each tenant's new charge and balance and the meters are read back and any difference from the preview is reported. Then (unproven, RM_WRITE_UNPROVEN) each new charge's comment is set to the one-line summary the form shows (usage, readings, rate total, fixed part, charge); a failure there is a line 'POSTED; comment not set', never a reason to post again. This server cannot roll a posting back; that is done in Rent Manager.",
     inputSchema: { type: "object", properties: { property: { type: "integer", description: "PropertyID" }, utility: { type: "integer", description: "UtilityID (query Utilities)" },
       units: { type: "array", items: { type: "integer" }, minItems: 1, maxItems: 25, description: "optional: the UnitIDs to post (default: every unit with a new reading)" },
       memo: { type: "string", description: "optional, one line, up to 60 characters: sent with the posting (where Rent Manager shows it is not known; not in the charge's comment)" } }, required: ["property", "utility"], additionalProperties: false },
@@ -1253,7 +1359,7 @@ const postUtilityReadings: Action = {
     const memo = a.memo === undefined ? "" : String(a.memo).trim();
     if (memo.length > 60 || /[\x00-\x1f\x7f]/.test(memo)) throw new NotRun(`memo is not accepted: one line, up to 60 characters (it has ${memo.length}).`);
     const today = localTime(r.now()).slice(0, 10), p = t.propertyId;
-    const ut = (await r.get(`/Utilities/${uid}`, { fields: "UtilityID,Name,ReadingSourceUtilityID,UtilityProperties", embeds: "UtilityProperties" })) as Json | null;
+    const ut = (await r.get(`/Utilities/${uid}`, { fields: "UtilityID,Name,ChargeTypeID,ReadingSourceUtilityID,UtilityProperties", embeds: "UtilityProperties" })) as Json | null;
     if (!ut || ut.UtilityID !== uid) throw new NotRun(`No utility ${uid} (or this login cannot see it).`);
     const un = String(ut.Name ?? "").trim();
     if (!(Array.isArray(ut.UtilityProperties) ? ut.UtilityProperties : []).some((x: Json) => x?.PropertyID === p)) throw new NotRun(`utility '${un}' (${uid}) is not linked to property ${p}.`);
@@ -1295,24 +1401,17 @@ const postUtilityReadings: Action = {
     if (twice) throw new NotRun(`tenant ${twice.tid} is the current tenant of more than one unit in this posting; that is not supported here (give units to post them one at a time).`);
     const names = new Map((((await r.get("/Tenants", { filters: `TenantID,in,(${units.map((y) => y.tid).join(",")})`, fields: "TenantID,Name", pageSize: "1000" })) ?? []) as Json[]).map((y) => [y.TenantID, String(y.Name ?? "").trim()]));
     // each unit's charge, computed exactly from its meter type; a type that cannot be computed exactly is refused, never guessed
-    const types = new Map<number, Promise<{ rows: Json[]; vars: Var[]; uom: number }>>();
-    const typeOf = (id: number) => { if (!types.has(id)) types.set(id, (async () => {
-      const mt = (await r.get(`/MeterTypesPlus/${id}`, { fields: "MeterTypeID,IsMUPlus,DateRangeOptions,MinimumCharge,IsPerDay,DefaultUoM,BillingUoM" })) as Json | null;
-      if (!mt || mt.MeterTypeID !== id || mt.IsMUPlus !== true) throw new NotEvaluable(`meter type ${id} is not an MU-Plus type (a standard type is not previewed)`);
-      if (mt.DateRangeOptions !== "DayAfterPreviousReadThroughCurrentRead") throw new NotEvaluable(`meter type ${id}'s date range is ${mt.DateRangeOptions}`);
-      if (Number(mt.MinimumCharge ?? 0) !== 0 || mt.IsPerDay !== false) throw new NotEvaluable(`meter type ${id} has a minimum charge or is per day`);
-      if (mt.DefaultUoM !== mt.BillingUoM) throw new NotEvaluable(`meter type ${id} reads and bills in different units`);
-      const s = await plusSnap(r, id);
-      return { rows: s.calcs, uom: Number(mt.DefaultUoM), vars: s.vars.map((v) => ({ name: String(v.Name), rates: v.MeterTypePlusRates.map((y: Json) => ({ date: day(y.Date), rate: y.StandardRate })) })) };
-    })()); return types.get(id)!; };
+    const types = new Map<number, Promise<MuType>>();
+    const typeOf = (id: number) => { if (!types.has(id)) types.set(id, muType(r, id)); return types.get(id)!; };
     const plan = await Promise.all(units.map(async (y) => {
       try {
         if (y.x.UseDefaultMeterType !== false) throw new NotEvaluable("the meter uses the property's default meter type, which cannot be read through the API");
         if (y.x.IsLowIncome !== false) throw new NotEvaluable("the meter is low income (or that cannot be read)");
         const mt = await typeOf(Number(y.x.MeterTypeID));
         if (Number(y.x.ReadingUoM) > 0 && Number(y.x.ReadingUoM) !== mt.uom) throw new NotEvaluable("the meter reads in another unit than its type");
-        const c = dec(y.x.CurrentReading), pv = dec(y.x.PreviousReading), C = { n: c.n * pv.d - pv.n * c.d, d: c.d * pv.d };
-        return { ...y, amt: evaluate(mt.rows, mt.vars, C, y.pd, y.cd), use: r4(q4(y.x.CurrentReading) - q4(y.x.PreviousReading)) };
+        const C = usageOf(y.x.CurrentReading, y.x.PreviousReading);
+        return { ...y, amt: evaluate(mt.rows, mt.vars, C, y.pd, y.cd), use: r4(q4(y.x.CurrentReading) - q4(y.x.PreviousReading)),
+          sum: summary(mt.rows, mt.vars, C, y.pd, y.cd, { from: readingOf(y.x.PreviousReading, y.pd), to: readingOf(y.x.CurrentReading, y.cd), uom: mt.unit }) };
       } catch (e) {
         if (e instanceof NotEvaluable) throw new NotRun(`unit ${y.u}: Rent Manager computes the amount, and this server cannot preview it exactly (${e.message}), so it does not post it. Post it in the program.`);
         throw e;
@@ -1336,11 +1435,15 @@ const postUtilityReadings: Action = {
     const h0 = new Set((await hist()).map((y) => y.UtilityMeterReadingHistoryID)), o0 = await other();
     const before = new Map(await Promise.all(plan.map(async (y) => [y.tid, { ids: new Set((await todays(y.tid)).map((z) => z.ChargeID)), bal: await balance(y.tid) }] as const)));
     if ([...before.values()].some((b) => b.bal === null)) throw new NotRun("a tenant's balance cannot be read, so the posting could not be checked after; nothing was proposed.");
+    // the comment each new charge gets after the posting (the posting's marker first, as post_charge does); unproven, so only with RM_WRITE_UNPROVEN
+    const notes = r.setting("RM_WRITE_UNPROVEN") === "1", comment = (y: (typeof plan)[0]) => `[MCP test ${m}] ${y.sum}`, made = new Map<number, number>();   // unit -> ChargeID read back
     const line = (y: (typeof plan)[0]) => `unit ${y.u} ${JSON.stringify(names.get(y.tid) ?? "")} (tenant ${y.tid}): ${readingOf(y.x.PreviousReading, y.pd)} -> ${readingOf(y.x.CurrentReading, y.cd)}, consumption ${y.use}, expected charge ${fromCents(y.amt)}`;
     const ch: Change = { what: `posting of utility '${un}' (${uid})`, old: null, marker: m, route: "/Utilities/PostUtilities", items: [body],
       new: [`${plan.length} charge${plan.length === 1 ? "" : "s"} dated ${today}, expected total ${fromCents(total)}:`, ...plan.map(line)].join("\n"),
       note: [`Posted with: post date today (${today}), invoices NOT created, zero charges NOT posted, the reading date NOT used as the post date, not move-out readings only.`,
         `Memo sent with the posting: '${body.Memo}' (where Rent Manager shows it is not known; not in the charge's comment).`,
+        ...(notes ? [`After the posting reads back as posted, each new charge's comment is set (a second write per charge, unproven; a failure there leaves the posting as it is):`, ...plan.map((y) => `  unit ${y.u}: ${comment(y)}`)]
+          : ["Charge comments are not set (that edit is unproven: RM_WRITE_UNPROVEN)."]),
         ...(left.length ? [`Units with a new reading that are left out: ${left.join(", ")} (they are not posted; the read-back reports any other unit posted).`] : []),
         "This server cannot roll a posting back; that is done in Rent Manager."].join("\n"),
       check: async (_r, status, text) => {
@@ -1380,6 +1483,7 @@ const postUtilityReadings: Action = {
           const mm = m1.find((z) => z.UtilityMeterReadingID === y.x.UtilityMeterReadingID);
           if (!mm || readingOf(mm.PreviousReading, mm.PreviousReadingDate) !== readingOf(y.x.CurrentReading, y.cd)) bad.push(`meter ${y.x.UtilityMeterReadingID}: previous reading now ${mm ? readingOf(mm.PreviousReading, mm.PreviousReadingDate) || "(none)" : "(meter not found)"}, not ${readingOf(y.x.CurrentReading, y.cd)}`);
           done.push(`unit ${y.u} tenant ${tid}: charge ${h.ChargeID} ${got === null ? String(h.ChargeAmount) : fromCents(got)}`);
+          made.set(y.u, Number(h.ChargeID));
         }
         const o1 = await other(), on = o0 && o1 ? o1.filter((z) => !o0.some((w) => w.UtilityReadingsHistoryID === z.UtilityReadingsHistoryID)).length : null;
         const sum = h1.reduce((sm, y) => sm + (cents(String(y.ChargeAmount), true) ?? NaN), 0), ok = !bad.length && !diff.length;
@@ -1387,16 +1491,177 @@ const postUtilityReadings: Action = {
         // live: an error answer (HTTP 500 "Required privilege: Posting Rollback.") although the posting was made in full: the read-back decides
         const err = ok && status !== undefined && (status < 200 || status >= 300) ? `POSTED, although Rent Manager answered HTTP ${status} (an error): "${um || (text ?? "").slice(0, 300)}".\n` : "";
         const more = `${err}${done.join("\n")}\n/UtilityReadingsHistories: ${on === null ? "could not be read" : `${on} new rows`} (a second record of the posting; what it holds is not proven).`;
+        if (!ok) made.clear();
         return { ok, seen, ref: pid, more, ...(err ? { made: true as const } : {}), ...(ok ? {} : { say: `POSTED${diff.length ? `, BUT the amount differs from the preview: ${diff.join("; ")}` : ""}${bad.length ? `${diff.length ? "; and" : ", BUT NOT AS EXPECTED:"} ${bad.join("; ")}` : ""}. ${seen}.\n${more}\nDo NOT post again; check it in Rent Manager (a rollback is done there by a person).` }) };
       } };
+    if (notes) ch.after = async () => Promise.all(plan.map((y) => made.has(y.u) ? commentChange(r, { cid: made.get(y.u)!, tid: y.tid, unit: y.u, p, type: Number(ut.ChargeTypeID), amt: y.amt, text: comment(y) })
+      .catch((e) => (e instanceof NotRun ? `charge ${made.get(y.u)}: ${e.message}` : Promise.reject(e))) : `unit ${y.u}: no charge read back`));
     TOTALS.set(ch, fromCents(total));
     return { changes: [ch] };
   },
 };
 
-export const ACTIONS: Action[] = [setCustomField, addNote, setMarketRent, setUnitField, postCharge, creditTenant, setRecurringCharge, setMeterReading, addMeter, postUtilityReadings];
+// ---- posted readings computed again (comment_utility_charges, submeter_statement)
+const H_READ = "UtilityMeterReadingHistoryID,UtilityID,MeterNumber,PropertyID,UnitID,MeterTypeID,IsLowIncome,CurrentReading,CurrentReadingDate,PreviousReading,PreviousReadingDate,ChargeAmount,PostDate,AccountID,ChargeID,PostingID";
+/** One posted reading (a history row; fields named, or a 0 reading is left out) computed from its meter type as set up today (rates are dated,
+ *  so a type changed since shows as a difference from the posted charge): every row's value, the straight-line split, Post, the comment line. */
+async function postedCalc(type: (id: number) => Promise<MuType>, h: Json) {
+  if (h.IsLowIncome !== false) throw new NotEvaluable("the reading is low income (or that cannot be read)");
+  const mt = await type(Number(h.MeterTypeID)), pd = day(h.PreviousReadingDate), cd = day(h.CurrentReadingDate), C = usageOf(h.CurrentReading, h.PreviousReading);
+  return { mt, pd, cd, C, post: evaluate(mt.rows, mt.vars, C, pd, cd), vals: evaluateRows(mt.rows, mt.vars, C, pd, cd), lines: straight(mt.rows, mt.vars, C, pd, cd),
+    text: summary(mt.rows, mt.vars, C, pd, cd, { from: readingOf(h.PreviousReading, pd), to: readingOf(h.CurrentReading, cd), uom: mt.unit }) };
+}
+const typeCache = (r: Reader) => { const m = new Map<number, Promise<MuType>>(); return (id: number) => { if (!m.has(id)) m.set(id, muType(r, id)); return m.get(id)!; }; };
+const listedUtility = (r: Reader, x: unknown) => {
+  const uid = Number(x), listed = String(r.setting("RM_WRITE_UTILITIES") ?? "").split(",").map((y) => y.trim()).filter(Boolean);
+  if (!Number.isInteger(uid) || uid < 1) throw new NotRun("utility is a UtilityID (a whole number).");
+  if (!listed.includes(String(uid))) throw new NotRun(`utility ${uid} is not in RM_WRITE_UTILITIES (${listed.join(", ") || "empty"}); only those are written here.`);
+  return uid;
+};
+
+// comment_utility_charges: the same comment post_utility_readings sets, for a posting made before (or whose comments were not set). Unproven.
+const commentUtilityCharges: Action = {
+  unproven: true, money: true, steps: true, name: "comment_utility_charges", kinds: { property: "Properties" }, parentKey: "PropertyID",
+  path: () => "/Tenants/0/Charges", route: /^\/Tenants\/\d+\/Charges$/,
+  noUndo: () => "This server does not undo a charge comment; change it in Rent Manager if needed.",
+  tool: { title: "Set the comments of a utility posting's charges (asks the user to confirm)",
+    description: "Rent Manager WRITE (money record, unproven): set the comment of each charge ONE utility posting made at ONE property (utility in RM_WRITE_UTILITIES, property in RM_WRITE_PROPERTIES) to one line: usage with the readings, the per-unit rate total, the fixed part and the charge, e.g. '400 kWh (100 on 2026-01-01 to 500 on 2026-02-01) x 0.2/kWh + 5.00 fixed = 85.00', after this server's marker. Only charges of the utility's charge type whose comment is empty; the charge is sent back whole with only the comment changed and read back (amount, date, type, unit, the tenant's other charges and balance must be unchanged). post_utility_readings does this itself after a posting; use this for an earlier posting (posting = its PostingID, see submeter_statement or the posting reply). The user confirms in a form.",
+    inputSchema: { type: "object", properties: { property: { type: "integer", description: "PropertyID" }, utility: { type: "integer", description: "UtilityID" }, posting: { type: "integer", description: "PostingID" } },
+      required: ["property", "utility", "posting"], additionalProperties: false },
+    annotations: { title: "Set utility charge comments", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true } },
+  async plan(r, t, a) {
+    const extra = Object.keys(a).filter((k) => !["kind", "id", "utility", "posting"].includes(k));
+    if (extra.length) throw new NotRun(`comment_utility_charges takes only property, utility and posting (not ${extra.join(", ")}); the user confirms in a form.`);
+    const uid = listedUtility(r, a.utility), pid = Number(a.posting), p = t.propertyId;
+    if (!Number.isInteger(pid) || pid < 1) throw new NotRun("posting is a PostingID (a whole number).");
+    const ut = (await r.get(`/Utilities/${uid}`, { fields: "UtilityID,Name,ChargeTypeID" })) as Json | null;
+    if (!ut || ut.UtilityID !== uid || !(Number(ut.ChargeTypeID) > 0)) throw new NotRun(`utility ${uid} or its charge type cannot be read.`);
+    const hs = ((((await r.get("/UtilityMeterReadingHistory", { filters: `PostingID,eq,${pid}`, fields: H_READ, pageSize: "1000" })) ?? []) as Json[])
+      .filter((h) => h.PostingID === pid && h.PropertyID === p && h.UtilityID === uid)).sort((x, y) => x.UnitID - y.UnitID);
+    if (!hs.length) throw new NotRun(`posting ${pid} has no posted reading of utility ${uid} on property ${p}.`);
+    if (hs.length > 25) throw new NotRun(`posting ${pid} has ${hs.length} charges here; at most 25 in one call.`);
+    const type = typeCache(r), mk = hash(["UtilityComment", pid], 12), changes: Change[] = [];
+    for (const h of hs) {
+      const c = await postedCalc(type, h).catch((e) => { throw e instanceof NotEvaluable ? new NotRun(`unit ${h.UnitID}: its charge cannot be computed again exactly (${e.message}), so no comment is written`) : e; });
+      if (cents(String(h.ChargeAmount), true) !== c.post) throw new NotRun(`unit ${h.UnitID}: the posted charge ${h.ChargeAmount} is not the ${fromCents(c.post)} computed from the meter type now (changed since?), so the comment would be wrong; nothing is written.`);
+      const ch = await commentChange(r, { cid: Number(h.ChargeID), tid: Number(h.AccountID), unit: h.UnitID, p, type: Number(ut.ChargeTypeID), amt: c.post, text: `[MCP test ${mk}] ${c.text}` });
+      if (ch) changes.push(ch);
+    }
+    return changes.length ? { changes } : { done: `every charge of posting ${pid} on property ${p} already has its comment.`, changes: [] };
+  },
+};
+
+// ---- submeter_statement (read-only): one tenant's statement for one month, with the detail of each posted utility reading in it
+const STATEMENT_TOOL = { name: "submeter_statement", title: "Submeter tenant statement (PDF)",
+  description: "Rent Manager: a tenant statement PDF per tenant for one month (read-only; nothing is sent to anyone): property, unit, tenant, account number; an account summary (previous balance, new charges, payments and credits, balance due, from the tenant's transactions, checked against Rent Manager's balance); the month's transactions; and for each posted reading of the utility that month the meter, previous and current reading, usage, and the itemised lines of the meter type's statement setup grouped by category with rate, quantity, amount and subtotals, the total checked against the posted charge; the meter type's comment (rate sources) and the rates in effect. One PDF per tenant. Tenants: those with a posted reading of the utility at the property that month (units narrows it). month: YYYY-MM (default: the month of the latest posting).",
+  inputSchema: { type: "object", properties: { property: { type: "integer", description: "PropertyID" }, utility: { type: "integer", description: "UtilityID" },
+    units: { type: "array", items: { type: "integer" }, minItems: 1, maxItems: 25, description: "optional: only these UnitIDs" }, month: { type: "string", description: "optional YYYY-MM (default: the latest posting's month)" } },
+    required: ["property", "utility"], additionalProperties: false },
+  annotations: { title: "Submeter tenant statement", readOnlyHint: true, idempotentHint: true, openWorldHint: true } };
+const usd = (c: number) => `${c < 0 ? "-" : ""}$${(Math.abs(c) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const nextDay = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) + 864e5).toISOString().slice(0, 10);
+
+async function tSubmeterStatement(ctx: Ctx, a: Json): Promise<string> {
+  const extra = Object.keys(a).filter((k) => !["property", "utility", "units", "month"].includes(k));
+  if (extra.length) throw new NotRun(`submeter_statement takes only property, utility, units and month (not ${extra.join(", ")}).`);
+  const r = reader(ctx), p = Number(a.property), uid = Number(a.utility), want = a.units;
+  if (!Number.isInteger(p) || p < 1 || !Number.isInteger(uid) || uid < 1) throw new NotRun("property (a PropertyID) and utility (a UtilityID) are whole numbers.");
+  if (want !== undefined && !(Array.isArray(want) && want.length >= 1 && want.length <= 25 && want.every((x) => Number.isInteger(x) && x > 0))) throw new NotRun("units is a list of 1 to 25 UnitIDs.");
+  if (a.month !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(a.month))) throw new NotRun("month is YYYY-MM, e.g. 2026-12.");
+  const [prop, ut] = await Promise.all([r.get(`/Properties/${p}`, { fields: "PropertyID,Name" }), r.get(`/Utilities/${uid}`, { fields: "UtilityID,Name" })]) as (Json | null)[];
+  if (!prop) throw new NotRun(`No property ${p} (or this login cannot see it).`);
+  if (!ut) throw new NotRun(`No utility ${uid} (or this login cannot see it).`);
+  const all = ((((await r.get("/UtilityMeterReadingHistory", { filters: `PropertyID,eq,${p};UtilityID,eq,${uid}`, fields: H_READ, pageSize: "1000" })) ?? []) as Json[]).filter((h) => h.PropertyID === p && h.UtilityID === uid));
+  if (all.length >= 1000) throw new NotRun(`property ${p} has too many posted readings of utility ${uid} to read at once.`);
+  if (!all.length) throw new NotRun(`no posted reading of utility '${String(ut.Name ?? "").trim()}' (${uid}) on property ${p} (post readings first).`);
+  const month = a.month ?? all.map((h) => day(h.PostDate)).sort().at(-1)!.slice(0, 7), start = `${month}-01`;
+  const end = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
+  const hs = all.filter((h) => day(h.PostDate).slice(0, 7) === month && (!want || want.includes(h.UnitID))).sort((x, y) => x.UnitID - y.UnitID || day(x.PostDate).localeCompare(day(y.PostDate)));
+  if (!hs.length) throw new NotRun(`no posted reading of utility ${uid} on property ${p} in ${month}${want ? " for those units" : ""}.`);
+  const tids = [...new Set(hs.map((h) => h.AccountID as number))], uids = [...new Set(hs.map((h) => h.UnitID as number))], type = typeCache(r);
+  const unitName = new Map((((await r.get("/Units", { filters: `UnitID,in,(${uids.join(",")})`, fields: "UnitID,Name", pageSize: "1000" })) ?? []) as Json[]).map((u) => [u.UnitID, String(u.Name ?? "").trim()]));
+  const today = localTime(r.now()).slice(0, 10), un = String(ut.Name ?? "").trim(), out: string[] = [], files: string[] = [];
+  for (const tid of tids) {
+    const tn = (await r.get(`/Tenants/${tid}`, { fields: "TenantID,Name,TenantDisplayID" })) as Json | null, mine = hs.filter((h) => h.AccountID === tid), checks: string[] = [];
+    const tx = ((await r.get(`/Tenants/${tid}/Transactions`, { fields: "ID,TransactionDate,TransactionType,Description,Amount", pageSize: "1000" })) ?? []) as Json[];
+    const amt = (x: Json) => cents(String(x.Amount), true), bal = cents(String(await r.get(`/Tenants/${tid}/Balance`)), true);
+    const sum = (l: Json[]) => l.reduce((s0, x) => s0 + (amt(x) ?? NaN), 0), d = (x: Json) => day(x.TransactionDate);
+    const inP = tx.filter((x) => d(x) >= start && d(x) <= end).sort((x, y) => d(x).localeCompare(d(y)));
+    const prev = sum(tx.filter((x) => d(x) < start)), chg = sum(inP.filter((x) => x.TransactionType === "Charge")), pay = sum(inP.filter((x) => x.TransactionType !== "Charge")), due = prev + chg + pay;
+    // the transactions read must add up to Rent Manager's own balance (all of them, also after the period), or the statement says so
+    const warn: string[] = [], later = tx.filter((x) => d(x) > end), tie = tx.length < 1000 && bal !== null && sum(tx) === bal;
+    if (!tie) warn.push(`These figures could not be checked against Rent Manager's balance${bal === null ? " (unreadable)" : ` (${usd(bal)})`}${tx.length >= 1000 ? ": the tenant has too many transactions to read" : ""}. Check the balance in Rent Manager before sending.`);
+    checks.push(tie ? `transactions add up to Rent Manager's balance ${usd(bal!)}` : "transactions DO NOT add up to Rent Manager's balance");
+    if (tie && later.length) warn.push(`Balance in Rent Manager today, with ${later.length} later transaction${later.length === 1 ? "" : "s"}: ${usd(bal!)}.`);
+    const details: Detail[] = [], types = new Map<number, MuType>();
+    for (const h of mine) {
+      const posted = cents(String(h.ChargeAmount), true);
+      let c: Awaited<ReturnType<typeof postedCalc>>;
+      try { c = await postedCalc(type, h); }
+      catch (e) { if (!(e instanceof NotEvaluable)) throw e; checks.push(`unit ${h.UnitID} charge ${h.ChargeID}: not itemised (${e.message})`);
+        details.push({ heading: `${un}, posted ${day(h.PostDate)}`, info: [["Meter", String(h.MeterNumber ?? "").trim()]], readings: [], groups: [], total: ["Utility charge", posted === null ? String(h.ChargeAmount) : usd(posted)], warn: [`Not itemised: ${e.message}.`] }); continue; }
+      types.set(c.mt.id, c.mt);
+      const val = new Map(c.vals.map((v) => [v.name.toLowerCase(), v.value])), names = c.mt.rows.map((x) => String(x.VariableName));
+      const cc = (v: Q) => Number((v.n * 100n) / v.d);   // a row's value in cents (rows on the statement round to cents in practice; a fraction is cut, and the sum check below shows it)
+      const groups: Detail["groups"] = [], covered = new Set<string>(), notShown: string[] = [];
+      for (const f of c.mt.fields) {
+        const hits = names.filter((n) => new RegExp(`(^|[^A-Za-z0-9_])${n}([^A-Za-z0-9_]|$)`, "i").test(String(f.Value ?? "")));
+        const label = String(f.Title ?? "").trim() || String(f.Description ?? "").trim() || String(f.Value ?? "").trim();
+        // only leaf results: a line showing Post or a subtotal would count its rows twice
+        if (hits.length !== 1 || hits[0].toLowerCase() === "post" || names.some((n) => n !== hits[0] && new RegExp(`(^|[^A-Za-z0-9_])${n}([^A-Za-z0-9_]|$)`, "i").test(String(c.mt.rows.find((x) => x.VariableName === hits[0])?.Calculation ?? "")))) { notShown.push(`'${label}'`); continue; }
+        const key = hits[0].toLowerCase(), v = val.get(key)!, ln = c.lines?.get(key), i = label.indexOf(" - "), g = i > 0 ? label.slice(0, i).trim() : "", name = i > 0 ? label.slice(i + 3).trim() : label;
+        covered.add(key);
+        const perUnit = ln && ln.rate.n !== 0n && ln.fixed.n === 0n, rate = perUnit ? exact(ln!.rate, 2, 6).replace("about ", "~") : "";
+        let grp = groups.find((x) => x.name === g); if (!grp) groups.push(grp = { name: g, lines: [], subtotal: null });
+        grp.lines.push({ label: name, rate, qty: perUnit ? `${exact(c.C)} ${c.mt.unit}` : "", amount: usd(cc(v)) });
+      }
+      const shownSum = groups.reduce((s0, g) => s0 + g.lines.reduce((s1, l) => s1 + (cents(l.amount.replace(/[$,]/g, ""), true) ?? 0), 0), 0);
+      for (const g of groups) if (g.name) g.subtotal = usd(g.lines.reduce((s1, l) => s1 + (cents(l.amount.replace(/[$,]/g, ""), true) ?? 0), 0));
+      const rest = c.post - shownSum, dwarn: string[] = [];
+      if (rest) {   // rows in Post that no statement line shows: named when exactly the leaf rows left out add up to it
+        const leaf = c.mt.rows.filter((x) => String(x.VariableName).toLowerCase() !== "post" && !names.some((n) => n !== x.VariableName && new RegExp(`(^|[^A-Za-z0-9_])${n}([^A-Za-z0-9_]|$)`, "i").test(String(x.Calculation ?? ""))));
+        const left = leaf.filter((x) => !covered.has(String(x.VariableName).toLowerCase())), ls = left.reduce((s0, x) => s0 + cc(val.get(String(x.VariableName).toLowerCase())!), 0);
+        const what = ls === rest && left.length ? left.map((x) => String(x.VariableName)).join(", ") : "other";
+        groups.push({ name: "Other", lines: [{ label: `Not on the statement setup: ${what}`, rate: "", qty: "", amount: usd(rest) }], subtotal: null });
+        checks.push(`unit ${h.UnitID}: statement lines miss ${usd(rest)} (${what}); shown as 'Other'`);
+      }
+      if (notShown.length) checks.push(`unit ${h.UnitID}: statement lines not shown (their value names no single result, or a total): ${notShown.join(", ")}`);
+      if (posted !== c.post) { dwarn.push(`The posted charge ${posted === null ? String(h.ChargeAmount) : usd(posted)} is not the ${usd(c.post)} computed from the meter type as set up now; the lines above are the computed ones.`);
+        checks.push(`unit ${h.UnitID} charge ${h.ChargeID}: posted ${String(h.ChargeAmount)}, computed ${fromCents(c.post)}: DIFFERS`); }
+      else checks.push(`unit ${h.UnitID} charge ${h.ChargeID}: itemised total equals the posted charge ${usd(c.post)}`);
+      const n = Math.round((Date.parse(c.cd) - Date.parse(c.pd)) / 864e5);
+      details.push({ heading: `${un}, posted ${day(h.PostDate)}`, info: [["Meter", String(h.MeterNumber ?? "").trim()], ["Unit", unitName.get(h.UnitID) || String(h.UnitID)],
+        ["Service period", `${nextDay(c.pd)} to ${c.cd} (${n} day${n === 1 ? "" : "s"})`]],
+        readings: [["Previous reading", "Current reading", "Usage", "Charge"], [readingOf(h.PreviousReading, c.pd), readingOf(h.CurrentReading, c.cd), `${exact(c.C)} ${c.mt.unit}`, usd(posted ?? c.post)]],
+        groups, total: [`Total ${un.toLowerCase().includes("electric") ? "electric" : "utility"} charge`, usd(posted ?? c.post)], warn: dwarn });
+    }
+    // the rates in effect during each period read (the latest one on or before its first day, and any that start inside it)
+    const notes: string[] = [], comments: string[] = [];
+    for (const mt of types.values()) {
+      const ps = mine.map((h) => [nextDay(day(h.PreviousReadingDate)), day(h.CurrentReadingDate)]);
+      for (const v of mt.vars) {
+        const rs = [...v.rates].sort((x, y) => x.date.localeCompare(y.date)).filter((x, i, l) => ps.some(([f, t]) => x.date <= t && (x.date > f || !l.slice(i + 1).some((z) => z.date <= f))));
+        if (rs.length) notes.push(`${v.name}: ${rs.map((x) => `${String(x.rate)} from ${x.date}`).join("; ")}`);
+      }
+      if (mt.comment) comments.push(mt.comment);
+    }
+    notes.unshift("Rates in effect for the service period (per unit of usage unless the line is a fixed amount); each line is rounded to the cent.");
+    const units = [...new Set(mine.map((h) => unitName.get(h.UnitID) || String(h.UnitID)))].join(", ");
+    const st = { title: "Statement", right: [`Statement date ${today}`, `Period ${start} to ${end}`, ...(tn?.TenantDisplayID ? [`Account ${tn.TenantDisplayID}`] : [])],
+      info: [["Tenant", String(tn?.Name ?? `tenant ${tid}`).trim()], ["Property", String(prop.Name ?? "").trim()], ["Unit", units], ...(tn?.TenantDisplayID ? [["Account", String(tn.TenantDisplayID)]] : [])] as [string, string][],
+      summary: [["Previous balance", usd(prev)], ["New charges", usd(chg)], ["Payments and credits", usd(pay)], ["Balance due", usd(due)]] as [string, string][],
+      activity: inP.map((x) => ({ date: d(x), text: String(x.Description ?? x.TransactionType ?? "").trim(), amount: amt(x) === null ? String(x.Amount) : usd(amt(x)!) })),
+      details, warn, notes, comment: comments.join("\n\n") };
+    const fp = saveBytes(ctx, `Statement_${month}_${units}`, statementPdf(st));
+    files.push(fp);
+    out.push(`unit ${units} tenant ${tid}: balance due ${usd(due)}; ${checks.join("; ")}\n${fileLines(ctx, [fp], false)}`);
+  }
+  return `Submeter statements, ${un} (${uid}), property ${p}, ${month} (${start} to ${end}): ${files.length} PDF${files.length === 1 ? "" : "s"}, one per tenant (read-only; nothing was sent).\n${out.join("\n")}\n${fileHint(ctx)}`;
+}
+
+export const ACTIONS: Action[] = [setCustomField, addNote, setMarketRent, setUnitField, postCharge, creditTenant, setRecurringCharge, setMeterReading, addMeter, postUtilityReadings, commentUtilityCharges];
 const UNDO_TOOL = { name: "undo_last_write", title: "Undo the last write (asks the user to confirm)",
-  description: "Rent Manager WRITE: put back the value that this server's last custom field or unit field write replaced, only if the record still shows what that write left. kind and id (both) limit it to that record's last write. The user is shown old and new value in a form and must confirm. A meter reading is put back only when it had a value. An undo is not undone again; notes, market rent, charges, credits and added recurring charges are not undone (a recurring charge's amount or end date is).",
+  description: "Rent Manager WRITE: put back the value that this server's last custom field or unit field write replaced, only if the record still shows what that write left; after a batch (set_custom_fields, write_batch ...) every row of it in one form, only when the batch was completely written and every row can be undone. kind and id (both) limit it to that record's last write. The user is shown old and new value in a form and must confirm. A meter reading is put back only when it had a value. An undo is not undone again; notes, market rent, charges, credits and added recurring charges are not undone (a recurring charge's amount or end date is).",
   inputSchema: { type: "object", properties: { kind: kindProp(UDF_KINDS), id: { type: "integer", description: "TenantID, UnitID, PropertyID or ProspectID (with kind)" } }, additionalProperties: false },
   annotations: { title: "Undo the last write", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } };
 /** A batch tool: 2 to 25 rows of one action's arguments, one form (runWrite's batch path). */
@@ -1409,25 +1674,85 @@ const BATCHES = [batchTool("set_custom_fields", setCustomField, "Set several cus
     "Rent Manager WRITE: set the current reading and date of 2 to 25 utility meters with ONE confirmation. Each row is checked like set_meter_reading; one form shows every meter's old and new reading, previous reading and usage, and the user confirms all or none. Rows are written one at a time in order and read back; the first that fails stops the rest. Nothing is posted or billed."),
   batchTool("post_charges", postCharge, "Post several charges (asks the user to confirm and type the total again)", "Post several charges",
     "Rent Manager WRITE (money): post 2 to 25 charges dated today, each row like post_charge (id = TenantID, charge_type, amount, optional unit and comment). One form shows every charge and the total; the user confirms all or none AND types the total again. The total is at most RM_WRITE_MAX_TOTAL (default 1000). Rows are written one at a time in order, each re-read and read back (the tenant's balance must move by its amount); the first that fails stops the rest. The same charge twice in one batch is refused. This server cannot undo or void a charge.")];
-export const WRITE_TOOLS: Json[] = [...READ_TOOLS, ...ACTIONS.map((a) => ({ name: a.name, ...a.tool })), SET_METER_TYPE_TOOL, ...BATCHES.map(({ act, ...t }) => t), UNDO_TOOL];
+// ---- write_batch: several writes of (mixed) single-row tools with ONE confirmation, through runWrite's batch path (each row its own action).
+// Left out: post_utility_readings (one posting of many readings, its own total and form) and comment_utility_charges (steps of one posting), set_meter_type (company-wide; one call may itself be
+// several steps and its form shows the whole setup), undo_last_write (it puts back a logged write; a batch is undone whole by it).
+const BATCHABLE = ACTIONS.filter((x) => x !== postUtilityReadings && x !== commentUtilityCharges);
+const NOT_BATCHED = "post_utility_readings, comment_utility_charges, set_meter_type and undo_last_write stay single (each has its own form; submeter_statement is a read, not a write)";
+/** Whole-property mode: every unit or current tenant of ONE writable property, the same arguments for each. */
+const SCOPES: Record<string, { kind: string; path: string; idKey: string; noun: string; status?: string }> = {
+  units: { kind: "unit", path: "/Units", idKey: "UnitID", noun: "units" }, current_tenants: { kind: "tenant", path: "/Tenants", idKey: "TenantID", noun: "current tenants", status: "Current" } };
+const SCOPE_TOOLS = [setCustomField, addNote], SCOPE_MAX = 100, ONE_PROP = "one property per confirmation";
+const WRITE_BATCH_TOOL = { name: "write_batch", title: "Make several changes with one confirmation (asks the user to confirm)",
+  description: "Rent Manager WRITE: make 2 to 25 changes with ONE confirmation. items: each {tool, args} names a single-row write tool and exactly the arguments that tool takes; tools may be mixed " +
+    `(e.g. 3 notes, 2 custom fields and a market rent). Every item is checked exactly as its tool would check it; if any item cannot run, nothing is proposed. One form shows every row as a table; the user confirms all or none (money items: the user types the TOTAL again; RM_WRITE_MAX_TOTAL applies). Items are written one at a time in order and read back; the first that fails stops the rest, and a reply starting PARTLY WRITTEN says which were written. Not in a batch: ${NOT_BATCHED}. ` +
+    `Instead of items: property (ONE PropertyID that is writable), all ('units' or 'current_tenants'), tool (set_custom_field or add_note) and args (field and value, or category and text) write the same to every unit or current tenant of that property; the server lists them itself and shows each in the form (at most ${SCOPE_MAX}); notes already there are skipped, so it can be run again after a partial write. ${cap(ONE_PROP)}: never several properties or the whole portfolio in one call. ` +
+    "undo_last_write afterwards puts back a whole completely written batch in one form when every row is undoable (custom fields, unit fields, meter readings, recurring charge amount or end); notes, charges, credits, market rent and added rows are not undone.",
+  inputSchema: { type: "object", properties: {
+    items: { type: "array", minItems: 2, maxItems: 25, items: { type: "object", properties: { tool: { type: "string", enum: BATCHABLE.map((x) => x.name) }, args: { type: "object", description: "that tool's arguments" } }, required: ["tool", "args"], additionalProperties: false } },
+    property: { type: "integer", description: `instead of items: ONE PropertyID (writable); ${ONE_PROP}` }, all: { type: "string", enum: Object.keys(SCOPES), description: "with property: every unit, or every current tenant" },
+    tool: { type: "string", enum: SCOPE_TOOLS.map((x) => x.name), description: "with property: the tool to run for each record" }, args: { type: "object", description: "with property: that tool's arguments without kind and id, the same for every record" } }, additionalProperties: false },
+  annotations: { title: "Make several changes", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } };
+
+export const WRITE_TOOLS: Json[] = [...READ_TOOLS, STATEMENT_TOOL, ...ACTIONS.map((a) => ({ name: a.name, ...a.tool })), SET_METER_TYPE_TOOL, ...BATCHES.map(({ act, ...t }) => t), WRITE_BATCH_TOOL, UNDO_TOOL];
 /** An unproven action (or its batch tool) is neither listed nor run unless RM_WRITE_UNPROVEN=1, a money action unless RM_WRITE_MONEY=1. */
 const offWhy = (ctx: Ctx, name: string) => { const a = ACTIONS.find((x) => x.name === name) ?? BATCHES.find((x) => x.name === name)?.act ?? (name === "set_meter_type" ? PART_ACTIONS.uom : undefined);
   return a?.money && ctx.env.RM_WRITE_MONEY !== "1" ? `${name} posts money and is switched off (RM_WRITE_MONEY).`
     : a?.unproven && ctx.env.RM_WRITE_UNPROVEN !== "1" ? `${name} is not yet verified against Rent Manager and is switched off (RM_WRITE_UNPROVEN).` : ""; };
 export const switchedOff = (ctx: Ctx, name: string) => !!offWhy(ctx, name);
 
-/** A batch tool: the arguments are checked here (the server does not check them against the schema), then one runWrite over the rows. */
+/** One row's arguments checked against its tool's schema (the server does not check them), with the kind a one-kind tool has no argument for. */
+function rowOf(act: Action, x: unknown, what: string): Json {
+  const keys = Object.keys(act.tool.inputSchema.properties), req: string[] = act.tool.inputSchema.required, opt = keys.filter((k) => !req.includes(k)), only = Object.keys(act.kinds).length === 1 ? Object.keys(act.kinds)[0] : undefined;
+  const ks = x && typeof x === "object" && !Array.isArray(x) ? Object.keys(x) : [];
+  if (!req.every((k) => ks.includes(k)) || !ks.every((k) => keys.includes(k))) throw new NotRun(`${what} has ${opt.length ? "" : "exactly "}${req.join(", ")}${opt.length ? ` (optional: ${opt.join(", ")})` : ""} (it has ${ks.join(", ") || "none"}); the user confirms in a form. Nothing was proposed.`);
+  return only ? { kind: only, ...(x as Json) } : (x as Json);
+}
+
+/** A batch tool: the arguments are checked here, then one runWrite over the rows. */
 async function tBatch(ctx: Ctx, b: (typeof BATCHES)[0], a: Json, responses: Record<string, unknown> | undefined) {
-  const extra = Object.keys(a).filter((k) => k !== "changes"), rows = a.changes, act = b.act, only = Object.keys(act.kinds).length === 1 ? Object.keys(act.kinds)[0] : undefined;
-  const keys = Object.keys(act.tool.inputSchema.properties), req: string[] = act.tool.inputSchema.required, opt = keys.filter((k) => !req.includes(k));
+  const extra = Object.keys(a).filter((k) => k !== "changes"), rows = a.changes, act = b.act;
   if (extra.length) throw new NotRun(`${b.name} takes only changes (not ${extra.join(", ")}); the user confirms in a form.`);
   if (!Array.isArray(rows) || rows.length < 2 || rows.length > 25) throw new NotRun(`changes must be a list of 2 to 25 rows${Array.isArray(rows) ? ` (it has ${rows.length})` : ""}; for one change use ${act.name}.`);
-  rows.forEach((x, i) => {
-    const ks = x && typeof x === "object" && !Array.isArray(x) ? Object.keys(x) : [];
-    if (!req.every((k) => ks.includes(k)) || !ks.every((k) => keys.includes(k))) throw new NotRun(`row ${i + 1}: a row has ${opt.length ? "" : "exactly "}${req.join(", ")}${opt.length ? ` (optional: ${opt.join(", ")})` : ""} (it has ${ks.join(", ") || "none"}); the user confirms in a form. Nothing was proposed.`);
-  });
-  return runWrite(ctx, act, only ? rows.map((x) => ({ kind: only, ...x })) : rows, responses);   // a one-kind tool's rows have no kind argument
+  return runWrite(ctx, act, rows.map((x, i) => rowOf(act, x, `row ${i + 1}: a row`)), responses);
 }
+
+async function tWriteBatch(ctx: Ctx, a: Json, responses: Record<string, unknown> | undefined) {
+  if (a.items === undefined) { const [act, rows] = await wholeProperty(ctx, a); return runWrite(ctx, act, rows, responses, { skipDone: true }); }
+  const extra = Object.keys(a).filter((k) => k !== "items"), items = a.items;
+  if (extra.length) throw new NotRun(`write_batch takes either items, or property, all, tool and args (not both; extra: ${extra.join(", ")}); the user confirms in a form.`);
+  if (!Array.isArray(items) || items.length < 2 || items.length > 25) throw new NotRun(`items must be a list of 2 to 25 {tool, args}${Array.isArray(items) ? ` (it has ${items.length})` : ""}; for one change call the tool itself.`);
+  const acts = items.map((x, i) => {
+    const act = BATCHABLE.find((y) => y.name === x?.tool), ks = x && typeof x === "object" ? Object.keys(x) : [];
+    if (!act) throw new NotRun(`item ${i + 1}: ${String(x?.tool)} cannot be in a batch (it takes: ${BATCHABLE.map((y) => y.name).join(", ")}; ${NOT_BATCHED}). Nothing was proposed.`);
+    if (ks.some((k) => k !== "tool" && k !== "args")) throw new NotRun(`item ${i + 1}: an item is {tool, args} (it has ${ks.join(", ")}). Nothing was proposed.`);
+    if (switchedOff(ctx, act.name)) throw new NotRun(`item ${i + 1}: ${offWhy(ctx, act.name)} Nothing was proposed.`);
+    return act;
+  });
+  return runWrite(ctx, acts[0], items.map((x, i) => rowOf(acts[i], x.args, `item ${i + 1}: ${acts[i].name}'s args`)), responses, { acts });
+}
+
+/** The rows of a whole-property batch, in id order (the same order on the confirmed call). The list's filter is not trusted: each row's
+ *  PropertyID (and Status) is checked here, and runWrite checks every row's record again. */
+async function wholeProperty(ctx: Ctx, a: Json): Promise<[Action, Json[]]> {
+  const extra = Object.keys(a).filter((k) => !["property", "all", "tool", "args"].includes(k)), miss = ["property", "all", "tool", "args"].filter((k) => a[k] === undefined);
+  if (extra.length || miss.length) throw new NotRun(`write_batch takes either items, or property, all, tool and args (${extra.length ? `not ${extra.join(", ")}` : `missing ${miss.join(", ")}`}); the user confirms in a form.`);
+  const pid = a.property, s = SCOPES[a.all], act = SCOPE_TOOLS.find((x) => x.name === a.tool);
+  if (!Number.isInteger(pid) || pid < 1) throw new NotRun(`property must be ONE PropertyID (a whole number): ${ONE_PROP}. For several properties call write_batch once per property; the whole portfolio in one call is not offered.`);
+  if (!s) throw new NotRun(`all must be ${Object.keys(SCOPES).join(" or ")}.`);
+  if (!act) throw new NotRun(`with property, tool must be ${SCOPE_TOOLS.map((x) => x.name).join(" or ")}.`);
+  const args = a.args && typeof a.args === "object" && !Array.isArray(a.args) ? a.args : {};
+  if ("kind" in args || "id" in args) throw new NotRun("with property, args has no kind or id: the server lists the records.");
+  if (!String(ctx.env.RM_WRITE_PROPERTIES ?? "").split(",").map((x) => x.trim()).includes(String(pid))) throw new NotRun(`property ${pid} is not a test property. Writes are limited to the properties listed in RM_WRITE_PROPERTIES (${ONE_PROP}).`);
+  rowOf(act, { kind: s.kind, id: 1, ...args }, `args for ${act.name}`);   // the shape only, before anything is read
+  const got = (await get(ctx, s.path, { filters: `PropertyID,eq,${pid}${s.status ? `;Status,eq,${s.status}` : ""}`, fields: `${s.idKey},PropertyID${s.status ? ",Status" : ""}`, pageSize: "1000" })) ?? [];
+  if (!Array.isArray(got) || got.length >= 1000) throw new NotRun(`the ${s.noun} of property ${pid} could not be listed completely; nothing was proposed.`);
+  const ids = got.filter((x) => x?.PropertyID === pid && (!s.status || x.Status === s.status)).map((x) => x[s.idKey]).filter((id) => Number.isInteger(id) && id > 0).sort((x, y) => x - y);
+  if (!ids.length) throw new NotRun(`property ${pid} has no ${s.noun} (or this login cannot see them); nothing was proposed.`);
+  if (ids.length > SCOPE_MAX) throw new NotRun(`property ${pid} has ${ids.length} ${s.noun}; one confirmation takes at most ${SCOPE_MAX}. Use items (up to 25) for parts of it. Nothing was proposed.`);
+  return [act, ids.map((id) => ({ kind: s.kind, id, ...args }))];
+}
+
 
 /** The last logged write (of one record with kind and id) put back through runWrite, only while the record still shows what it left. */
 async function undoLast(ctx: Ctx, a: Json, responses: Record<string, unknown> | undefined) {
@@ -1443,20 +1768,23 @@ async function undoLast(ctx: Ctx, a: Json, responses: Record<string, unknown> | 
   if (L.batch !== undefined && a.kind !== undefined) throw new NotRun(`that write was one row of a batch of ${L.of} changes (${L.ts}); a batch is undone whole, by undo_last_write without kind and id while it is the last write.`);
   if (B.length !== (L.of ?? 1) || B.some((r) => r.result !== "written")) throw new NotRun(`the last write (${L.ts}) was a batch of ${L.of} changes that was not completely written (its reply named each row's old value); it is not undone. Read the records and set them by hand.`);
   if (L.undoOf) throw new NotRun(`the last write was itself an undo; set the value again with ${an}`);
-  const act = ACTIONS.find((x) => x.name === L.action) ?? (L.action === "set_meter_type" && Object.hasOwn(PART_ACTIONS, String(L.revert?.part)) ? PART_ACTIONS[L.revert.part] : undefined);
-  if (!act || B.some((r) => !r.revert || typeof r.after !== "string" || typeof r.ts !== "string")) throw new NotRun(L.action === "add_note" ? "a note can only be undone by deleting it, which this server never does. Add a correcting note, or remove it in Rent Manager yourself."
-    : L.action === "set_market_rent" ? "market rent is not undone by this tool: undoing an added entry means deleting it. Use set_market_rent with a new From date, or correct it in Rent Manager."
-    : L.action === "post_charge" ? "a posted charge is not undone by this server (voiding is never done here). Reverse it in Rent Manager."
-    : L.action === "credit_tenant" ? "a credit is not undone by this server (voiding is never done here). Reverse it in Rent Manager."
-    : L.action === "post_utility_readings" ? "a utility posting is not rolled back by this server; that is done in Rent Manager by a person."
-    : L.action === "add_meter" ? "a meter cannot be removed through Rent Manager's API, and this server never deletes. Remove it in the program if it is wrong."
-    : L.action === "set_meter_type" ? "only a meter type's comment and a single edited row are undone here; an added row, a moved statement line, or an insert that renumbered rows, is not (that would mean deleting a row, which this server never does). Correct it with set_meter_type edit, or in the program (Services > Meter Types)."
-    : L.action === "set_meter_reading" ? "that meter reading cannot be undone here: the reading was empty before, and putting back an empty reading is not proven. Correct it in Rent Manager."
-    : L.action === "set_recurring_charge" ? "that recurring charge write cannot be undone here: an added row would have to be deleted (never done here; end it with set_recurring_charge mode end), and an old value that this tool cannot set (an empty end date, an amount of 0) cannot be given back. Correct it in Rent Manager."
+  const actOf = (r: Json) => ACTIONS.find((x) => x.name === r.action) ?? (r.action === "set_meter_type" && Object.hasOwn(PART_ACTIONS, String(r.revert?.part)) ? PART_ACTIONS[r.revert.part] : undefined);
+  // a write_batch may mix actions: each row is undone by its own action, and the first row that cannot be undone names why
+  const X = B.find((r) => !actOf(r) || !r.revert || typeof r.after !== "string" || typeof r.ts !== "string"), acts = B.map(actOf) as Action[], act = acts[0];
+  if (X) throw new NotRun(X.action === "add_note" ? "a note can only be undone by deleting it, which this server never does. Add a correcting note, or remove it in Rent Manager yourself."
+    : X.action === "set_market_rent" ? "market rent is not undone by this tool: undoing an added entry means deleting it. Use set_market_rent with a new From date, or correct it in Rent Manager."
+    : X.action === "post_charge" ? "a posted charge is not undone by this server (voiding is never done here). Reverse it in Rent Manager."
+    : X.action === "credit_tenant" ? "a credit is not undone by this server (voiding is never done here). Reverse it in Rent Manager."
+    : X.action === "post_utility_readings" ? "a utility posting is not rolled back by this server; that is done in Rent Manager by a person."
+    : X.action === "comment_utility_charges" ? "a charge comment is not undone by this server; change it in Rent Manager if needed."
+    : X.action === "add_meter" ? "a meter cannot be removed through Rent Manager's API, and this server never deletes. Remove it in the program if it is wrong."
+    : X.action === "set_meter_type" ? "only a meter type's comment and a single edited row are undone here; an added row, a moved statement line, or an insert that renumbered rows, is not (that would mean deleting a row, which this server never does). Correct it with set_meter_type edit, or in the program (Services > Meter Types)."
+    : X.action === "set_meter_reading" ? "that meter reading cannot be undone here: the reading was empty before, and putting back an empty reading is not proven. Correct it in Rent Manager."
+    : X.action === "set_recurring_charge" ? "that recurring charge write cannot be undone here: an added row would have to be deleted (never done here; end it with set_recurring_charge mode end), and an old value that this tool cannot set (an empty end date, an amount of 0) cannot be given back. Correct it in Rent Manager."
     : "that write was logged without undo information");
-  if (switchedOff(ctx, act.name)) throw new NotRun(offWhy(ctx, act.name));
+  for (const x of new Set(acts)) if (switchedOff(ctx, x.name)) throw new NotRun(offWhy(ctx, x.name));
   const rows = B.map((r) => ({ ...r.revert, kind: r.kind, id: r.id }));
-  return runWrite(ctx, act, L.batch === undefined ? rows[0] : rows, responses, { expect: B.map((r) => r.after), undoOf: L.ts, title: `Undo of the write made ${L.ts}` });
+  return runWrite(ctx, act, L.batch === undefined ? rows[0] : rows, responses, { expect: B.map((r) => r.after), undoOf: L.ts, title: `Undo of the write made ${L.ts}`, ...(L.batch !== undefined ? { acts } : {}) });
 }
 
 async function tNoteCategories(ctx: Ctx, a: Json): Promise<string> {
@@ -1514,10 +1842,10 @@ export async function writeCall(ctx: Ctx, name: string, args: Json, responses: R
     const act = ACTIONS.find((a) => a.name === name), only = act && Object.keys(act.kinds).length === 1 ? Object.keys(act.kinds)[0] : undefined;
     const out = name === "custom_fields" ? await tCustomFields(ctx, args) : name === "note_categories" ? await tNoteCategories(ctx, args)
       : name === "market_rent" ? await tMarketRent(ctx, args) : name === "write_access" ? await accessReport(ctx) : name === "undo_last_write" ? await undoLast(ctx, args, responses)
-      : BATCHES.some((b) => b.name === name) ? await tBatch(ctx, BATCHES.find((b) => b.name === name)!, args, responses) : name === "meters" ? await tMeters(ctx, args)
-      : name === "meter_types" ? await tMeterTypes(ctx, args)
+      : BATCHES.some((b) => b.name === name) ? await tBatch(ctx, BATCHES.find((b) => b.name === name)!, args, responses) : name === "write_batch" ? await tWriteBatch(ctx, args, responses) : name === "meters" ? await tMeters(ctx, args)
+      : name === "meter_types" ? await tMeterTypes(ctx, args) : name === "submeter_statement" ? await tSubmeterStatement(ctx, args)
       : name === "set_meter_type" ? await runWrite(ctx, Object.hasOwn(PART_ACTIONS, String(args.part)) ? PART_ACTIONS[args.part] : (() => { throw new NotRun(`part must be ${Object.keys(PARTS).join(", ")}.`); })(), { kind: "meter_type", ...args }, responses)
-      : act === postUtilityReadings ? await runWrite(ctx, act, (({ property, ...x }) => ({ ...x, kind: "property", id: property }))(args), responses)   // its record is the property
+      : act === postUtilityReadings || act === commentUtilityCharges ? await runWrite(ctx, act, (({ property, ...x }) => ({ ...x, kind: "property", id: property }))(args), responses)   // its record is the property
       : act ? await runWrite(ctx, act, only ? { kind: only, ...args } : args, responses) : `NOT RUN: no write tool ${name}`;   // a one-kind tool has no kind argument
     return typeof out === "string" ? { content: [{ type: "text", text: out }], isError: false } : out;
   } catch (e) {

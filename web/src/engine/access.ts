@@ -32,6 +32,9 @@ export const ACTIONS: Action[] = [
   // post_utility_readings: one call of the workflow endpoint /Utilities/PostUtilities (money); a posting rollback is never offered
   { key: "post_utility_charges", label: "post utility charges", status: "available", need: need("Post utility information", "IsOn"), basis: "expected", unproven: true,
     note: "also \"Metered utilities\": On; that \"Customer transactions\": Add is needed too (the posting creates charges) is a GUESS; \"Posting Rollback\": the API answers an error without it although the posting is made (live 2026-12-11); only the utilities in RM_WRITE_UTILITIES" },
+  // comment_utility_charges (and post_utility_readings after a posting): a posted charge sent back whole with a new comment; never tried live
+  { key: "utility_charge_comment", label: "set the comment of a utility charge", status: "available", need: need("Customer transactions", "IsEdit"), basis: "unknown", unproven: true,
+    note: "a GUESS from the program's tenant transactions privilege; the API's privilege list does not have it, so it cannot be checked here" },
   // the API's privilege list (/Privileges, read live 2026-12-11) has no recurring charge privilege (only "Import Recurring Charges")
   { key: "recurring_charges", label: "recurring charges", status: "available", need: null, basis: "unknown", unproven: true,
     note: "the program's privilege is 'Recurring charges': Add / Edit (admin screen: Recurring Charges / Market Rent > Recurring charges); the API's privilege list has no such name, so it is learned by trying on the test property" },

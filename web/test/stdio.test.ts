@@ -49,7 +49,7 @@ test("stdio: write skills show only with writes on", async () => {
   const off = await uris(""), on = await uris("RM_WRITE=1\nRM_WRITE_PROPERTIES=3\n");
   assert.equal(off.read, null);
   assert.ok(!off.ins.includes("write-basics"));
-  assert.deepEqual(on.list.filter((u) => !off.list.includes(u)).sort(), ["add-a-note", "change-custom-fields", "market-rent", "post-a-charge", "recurring-charges", "submeter-monthly-billing", "submeter-setup", "write-basics"].map((n) => `skill://${n}/SKILL.md`));
+  assert.deepEqual(on.list.filter((u) => !off.list.includes(u)).sort(), ["add-a-note", "batch-or-single", "change-custom-fields", "market-rent", "post-a-charge", "recurring-charges", "submeter-monthly-billing", "submeter-setup", "write-basics"].map((n) => `skill://${n}/SKILL.md`));
   assert.deepEqual(off.list.filter((u) => !on.list.includes(u)), [], "writes on only adds guides");
   assert.match(JSON.stringify(on.read), /DONE/);
   assert.ok(on.ins.includes("skill://write-basics/SKILL.md"));

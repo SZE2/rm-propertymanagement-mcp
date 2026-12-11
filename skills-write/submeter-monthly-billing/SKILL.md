@@ -23,8 +23,16 @@ description: "Use when the user wants to enter the monthly electricity submeter 
 7. Post them: `post_utility_readings(property, utility)` (optional `units` to post only some, optional `memo`; the memo does not show in the charge's comment). The form shows each unit's tenant, readings, consumption and expected charge and the total; the user confirms and types the total again. Dated today; no invoices; zero charges are not posted.
    - NOT RUN (vacant unit, lease change in the period, a meter type that cannot be previewed, pending reading...): tell the user the reason; that unit is posted in the program, or left out with `units`.
 8. Report the posting: only when the reply starts with DONE. Quote the posting id and each unit's charge as returned.
+   - Each new charge gets a one-line comment (usage, readings, rate total per kWh, fixed part, charge; shown in the posting form). A line
+     "POSTED; comment not set: ..." means the posting is fine and the comment is missing: never post again; set it later with
+     `comment_utility_charges(property, utility, posting)`. "CHECK THAT CHARGE IN RENT MANAGER" means something else changed: tell the user.
    - A DONE reply with a line "POSTED, although Rent Manager answered HTTP ... (an error)" is posted and matches the preview: report it as posted and quote the error (e.g. the API user lacks the "Posting Rollback" privilege). Never post again.
    - A reply with "POSTED, BUT" means it was posted and something differs (an amount or a unit): tell the user exactly what it says. Never post again.
+
+9. Make the statements: `submeter_statement(property, utility)` (optional `units`, `month` YYYY-MM; default the latest posting's month). One
+   PDF per tenant: account summary, the month's activity, the itemised electric detail. Give the user each file (path or link). Report the
+   reply's checks: "DO NOT add up to Rent Manager's balance", "DIFFERS" or "statement lines miss" must be told to the user before sending.
+   Nothing is sent to tenants by this server.
 
 ## Rules
 - Never bill the master or solar meter. Only tenant submeters are billed.

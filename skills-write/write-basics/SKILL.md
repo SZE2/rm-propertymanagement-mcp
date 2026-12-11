@@ -7,7 +7,7 @@ description: "Use when the user asks to change anything in Rent Manager. How eve
 
 ## When to use
 - The user asks to add, change, set, post, end or undo anything in Rent Manager.
-- Read this first; then read the guide for the specific write (add-a-note, change-custom-fields, post-a-charge, recurring-charges, market-rent).
+- Read this first; then read the guide for the specific write (add-a-note, change-custom-fields, post-a-charge, recurring-charges, market-rent). Several changes in one request: batch-or-single.
 
 ## Steps
 1. Find the record (resolve or query) and read its current value first. Say what you found.
@@ -23,7 +23,7 @@ description: "Use when the user asks to change anything in Rent Manager. How eve
 - PARTLY WRITTEN: a batch stopped part way; the reply lists each row. Report exactly which rows were written.
 - NOT SENT / NOT WRITTEN: nothing was written. Say so and why.
 - Writes work only on the allow-listed property. Others are refused.
-- One record per call, or a batch of 2 to 25 where the tool has one.
+- One change per single-tool call. Several changes asked together: ONE write_batch (2 to 25 items, mixed tools), one confirmation; see batch-or-single.
 - Never retry after an unclear reply. Read the record again first.
 
 ## Not possible here

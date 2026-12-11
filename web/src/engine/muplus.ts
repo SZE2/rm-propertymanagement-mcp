@@ -86,20 +86,62 @@ export function evalExpression(e: string, env: Map<string, Q>, vars: Var[], prev
   return v;
 }
 
-/** Every row in SortOrder, each result kept unrounded unless the row rounds it (seen live); the last row must be Post. Returns Post in cents. */
-export function evaluate(rows: Row[], vars: Var[], consumption: Q, prev: string, cur: string): number {
-  const all = [...rows].sort((x, y) => Number(x.SortOrder) - Number(y.SortOrder)), env = new Map<string, Q>([["c", consumption]]);
-  if (!all.length || String(all.at(-1)!.VariableName).toLowerCase() !== "post") throw new NotEvaluable("the last calculation row is not Post");
-  let v = q(0n);
-  for (const r of all) {
-    v = evalExpression(String(r.Calculation ?? ""), env, vars, prev, cur);
+/** Every row in SortOrder with its value, each kept unrounded unless the row rounds it (seen live); round=false: no row rounded. */
+export function evaluateRows(rows: Row[], vars: Var[], consumption: Q, prev: string, cur: string, round = true): { name: string; value: Q }[] {
+  const env = new Map<string, Q>([["c", consumption]]);
+  return [...rows].sort((x, y) => Number(x.SortOrder) - Number(y.SortOrder)).map((r) => {
+    let v = evalExpression(String(r.Calculation ?? ""), env, vars, prev, cur);
     if (r.Round != null) {
       if (r.RoundingMethod !== "Nearest") throw new NotEvaluable(`row ${String(r.VariableName)} rounds '${String(r.RoundingMethod)}' (only Nearest is previewed)`);
       const k = Number(r.Round);
       if (!Number.isInteger(k) || k < 0 || k > 10) throw new NotEvaluable(`row ${String(r.VariableName)} rounds to ${String(r.Round)} decimals`);
-      v = roundQ(v, k);
+      if (round) v = roundQ(v, k);
     }
     env.set(String(r.VariableName).toLowerCase(), v);
-  }
-  return toCents(v);
+    return { name: String(r.VariableName), value: v };
+  });
+}
+/** Post in cents; the last row must be Post. */
+export function evaluate(rows: Row[], vars: Var[], consumption: Q, prev: string, cur: string): number {
+  const last = [...rows].sort((x, y) => Number(x.SortOrder) - Number(y.SortOrder)).at(-1);
+  if (!last || String(last.VariableName).toLowerCase() !== "post") throw new NotEvaluable("the last calculation row is not Post");
+  return toCents(evaluateRows(rows, vars, consumption, prev, cur).at(-1)!.value);
+}
+
+const same = (a: Q, b: Q) => a.n === b.n && a.d === b.d;
+/** Each result (lower-case name) as rate x C + fixed, rounding left out: the rows evaluated at 0, C and 2C must lie on one straight line.
+ *  null: some row does not (C times C, a division by C, ...), or C is 0. */
+export function straight(rows: Row[], vars: Var[], C: Q, prev: string, cur: string): Map<string, { rate: Q; fixed: Q }> | null {
+  if (C.n === 0n) return null;
+  try {
+    const [a, b, c] = [q(0n), C, add(C, C)].map((x) => evaluateRows(rows, vars, x, prev, cur, false)), out = new Map<string, { rate: Q; fixed: Q }>();
+    for (const [i, r] of a.entries()) {
+      const d = sub(b[i].value, r.value);
+      if (!same(d, sub(c[i].value, b[i].value))) return null;
+      out.set(r.name.toLowerCase(), { rate: div(d, C), fixed: r.value });
+    }
+    return out;
+  } catch (e) { if (e instanceof NotEvaluable) return null; throw e; }
+}
+/** v with exactly k decimals (rounded half away from zero). */
+export const fmt = (v: Q, k: number): string => {
+  const r = roundQ(v, k), s = 10n ** BigInt(k), a = abs(r.n) * (s / r.d), w = (a / s).toString(), f = (a % s).toString().padStart(k, "0");
+  return `${r.n < 0n ? "-" : ""}${w}${k ? "." + f : ""}`;
+};
+/** v exactly with the fewest decimals (at least min), or "about" and max decimals when it needs more. */
+export const exact = (v: Q, min = 0, max = 6): string => {
+  for (let k = min; k <= max; k++) if ((abs(v.n) * 10n ** BigInt(k)) % v.d === 0n) return fmt(v, k);
+  return `about ${fmt(v, max)}`;
+};
+/** The utility charge's comment (job: one line a tenant reads): usage with its readings, the per-unit rate total (the sum of the per-unit
+ *  rates, rounding left out), the fixed part (the charge at 0 usage) and the charge. Each line rounds on its own, so usage x rate may miss the
+ *  usage part by a cent: then that part is named. A type that is not a straight line in C, or a fixed part not in whole cents: usage and charge only. */
+export function summary(rows: Row[], vars: Var[], C: Q, prev: string, cur: string, o: { from: string; to: string; uom: string }): string {
+  const post = evaluate(rows, vars, C, prev, cur), use = `${exact(C)} ${o.uom} (${o.from} to ${o.to})`, plain = `${use}, charge ${fmt(q(BigInt(post), 100n), 2)}`;
+  const line = straight(rows, vars, C, prev, cur)?.get("post");
+  let fixed: number;
+  try { fixed = toCents(evaluateRows(rows, vars, q(0n), prev, cur).at(-1)!.value); } catch (e) { if (e instanceof NotEvaluable) return plain; throw e; }
+  if (!line || line.rate.n === 0n) return plain;
+  const usage = post - fixed, rate = exact(line.rate, 2, 6), byRate = fmt(mul(line.rate, C), 2) === fmt(q(BigInt(usage), 100n), 2);
+  return `${use} x ${rate}/${o.uom}${byRate ? "" : ` (${fmt(q(BigInt(usage), 100n), 2)}, lines rounded separately)`}${fixed ? ` + ${fmt(q(BigInt(fixed), 100n), 2)} fixed` : ""} = ${fmt(q(BigInt(post), 100n), 2)}`;
 }
