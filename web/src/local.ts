@@ -3,7 +3,7 @@
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildAllowlist, LoginRejected, RmClient, RmError, SessionExpired } from "./rm.ts";
+import { buildAllowlist, LoginRejected, RmClient, RmError, SessionExpired, writeScope } from "./rm.ts";
 import { CMD, makeCtx, type Ctx } from "./engine/context.ts";
 export { CMD };
 
@@ -67,7 +67,7 @@ export function localClient(root: string, env = loadEnv(root), allow?: RegExp) {
   const company = env.RM_COMPANY ?? "";
   const baseUrl = env.RM_BASE_URL || `https://${company}.api.rentmanager.com`;
   if (!allow) { try { allow = buildAllowlist(path.join(root, "spec", "methods")); } catch { allow = /^\/[^?#]*$/; } }   // without the API structure every GET path (still GET only)
-  const rm = new RmClient({ baseUrl, allow, writes: env.RM_WRITE === "1", ratePerSec: Number(env.RM_RATE || 7), timeoutMs: Number(env.RM_TIMEOUT || 90) * 1000 });
+  const rm = new RmClient({ baseUrl, allow, writes: env.RM_WRITE === "1", scope: writeScope(env), ratePerSec: Number(env.RM_RATE || 7), timeoutMs: Number(env.RM_TIMEOUT || 90) * 1000 });
   const session = new LocalSession(rm, env, path.join(root, ".token_cache.json"));
   /** GET with the cached token; one re-login and one retry when the session expired. The default location is RM_LOCATION. */
   const get: NonNullable<Ctx["rmGet"]> = async (p, params, o) => {

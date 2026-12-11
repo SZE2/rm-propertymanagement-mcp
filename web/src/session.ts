@@ -6,23 +6,31 @@ import type { OAuthStore } from "./oauth.ts";
 import { LoginRejected, type RmFor } from "./rm.ts";
 import type { Sealer } from "./seal.ts";
 import { writeSessionToken, type SignInOptions } from "./signin.ts";
-import { parseEmailIdentity } from "./email_login.ts";
+import { parseEmailIdentity, type SharedLogin } from "./email_login.ts";
 
+const WRITE_KEY = "\0write-login";   // never a user id (those are u_<random> or the dev user's name)
 export const IDLE_RENEW_MS = 13 * 60_000;   // Rent Manager's idle limit is ~15 min
-// refused: the shared login of an email user was refused by Rent Manager (the operator must fix it); ended: that user was removed
-export type Renewal = "ok" | "invalid" | "unavailable" | "refused" | "ended";
+// refused: the shared login of an email user was refused by Rent Manager (the operator must fix it); ended: that user was removed;
+// write_refused: Rent Manager refused the /mcp-write door's own login (RM_WRITE_LOGIN)
+export type Renewal = "ok" | "invalid" | "unavailable" | "refused" | "ended" | "write_refused";
 
 export class Sessions {
   private lastOk = new Map<string, number>();
   private inflight = new Map<string, Promise<Renewal>>();
   private store: OAuthStore; private sealer: Sealer; private rmFor: RmFor; private dataRoot: string;
   private emailLogin?: Pick<NonNullable<SignInOptions["emailLogin"]>, "loginFor" | "rejected">;
+  // RM_WRITE_LOGIN: the /mcp-write door's own Rent Manager session, ONE for every write user, kept in memory (after a restart it is
+  // unknown, so the first call logs in, as for a user). It never touches a user's stored login, token file or grant.
+  private writeLogin?: SharedLogin; private writeRefused = false;
+  writeToken = "";
   logins = 0;   // for tests and the status page: how often we had to log in again
 
   private audit?: SignInOptions["audit"];
-  constructor(o: { store: OAuthStore; sealer: Sealer; rmFor: RmFor; dataRoot: string; emailLogin?: Sessions["emailLogin"]; audit?: SignInOptions["audit"] }) {
-    this.store = o.store; this.sealer = o.sealer; this.rmFor = o.rmFor; this.dataRoot = o.dataRoot; this.emailLogin = o.emailLogin; this.audit = o.audit;
+  constructor(o: { store: OAuthStore; sealer: Sealer; rmFor: RmFor; dataRoot: string; emailLogin?: Sessions["emailLogin"]; audit?: SignInOptions["audit"]; writeLogin?: SharedLogin }) {
+    this.store = o.store; this.sealer = o.sealer; this.rmFor = o.rmFor; this.dataRoot = o.dataRoot; this.emailLogin = o.emailLogin; this.audit = o.audit; this.writeLogin = o.writeLogin;
   }
+  /** The key ensure/renew/touch use for a call: the write door's own session when RM_WRITE_LOGIN is set, else the user's. */
+  key(userId: string, write: boolean) { return write && this.writeLogin ? WRITE_KEY : userId; }
 
   /** The session token was just written (sign-in) or a call just succeeded with it. */
   touch(userId: string) { this.lastOk.set(userId, Date.now()); }
@@ -45,6 +53,7 @@ export class Sessions {
   }
 
   private async doRenew(userId: string): Promise<Renewal> {
+    if (userId === WRITE_KEY) return this.renewWrite();
     const u = this.store.getUser(userId);
     // An email user renews with the shared login the deployment assigns them now (a new password takes effect on redeploy).
     // Never "invalid" for them: that path offers a Rent Manager password page they have no password for.
@@ -71,6 +80,24 @@ export class Sessions {
       this.audit?.("shared_login_refused", { who: id!.email, login: shared.name });
       console.error(`session: Rent Manager refused shared login ${shared.name}; fix RM_SHARED_${shared.name} and redeploy`);
       return "refused";
+    }
+  }
+
+  /** The write door's login: "ok", "unavailable" or "write_refused", never "invalid" (that would end the person's own grant). */
+  private async renewWrite(): Promise<Renewal> {
+    const l = this.writeLogin!;
+    if (this.writeRefused) return "write_refused";   // until restart: one failed login, not one per call (Rent Manager lockout)
+    try {
+      this.writeToken = await this.rmFor(l.company).login(l.username, l.password);
+      this.logins++;
+      this.touch(WRITE_KEY);
+      return "ok";
+    } catch (e) {
+      if (!(e instanceof LoginRejected)) return "unavailable";
+      this.writeRefused = true;
+      this.audit?.("write_login_refused", { login: l.name });
+      console.error(`session: Rent Manager refused the write login ${l.name}; fix RM_SHARED_${l.name} and redeploy`);
+      return "write_refused";
     }
   }
 

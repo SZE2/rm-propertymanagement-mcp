@@ -12,19 +12,22 @@ import { inputRequired, inputResponse, type InputRequiredResult } from "@modelco
 import type { Ctx } from "./context.ts";
 import { NotRun, ToolError } from "./errors.ts";
 import { accessReport } from "./access.ts";
-import { METER_KEYS, RC_KEYS, RmError, SessionExpired, UNIT_KEYS } from "../rm.ts";
+import { dec, evaluate, NotEvaluable, type Var } from "./muplus.ts";
+import { METER_KEYS, PLUS_CHILD_KEYS, PLUS_KEYS, RATE_KEYS, RATE_STAMPS, RC_KEYS, RmError, SessionExpired, UNIT_KEYS } from "../rm.ts";
 
 type Field = { UserDefinedFieldID: number; Name: string; FieldType: string; ComboList?: string; PrecisionValue?: number; IsRequired?: boolean };
 type Json = Record<string, any>;
-export type Target = { kind: string; coll: string; id: number; name: string; propertyId: number };
+export type Target = { kind: string; coll: string; id: number; name: string; propertyId: number; scope: string };   // scope: "property 3" (or "meter type 2"), shown in the form
 /** What an action may use: GETs, the clock and the RM_WRITE_* settings. Never rmWrite, the form answers, the log or the login. */
 export type Reader = { get(path: string, params?: Record<string, string>): Promise<any>; now(): Date; setting(name: string): string | undefined };
 /** One proposed change. old null = a new entry. items are the body rows without the parent key (the engine adds it).
  *  revert: the tool arguments that put old back (logged with a write; none = undo_last_write cannot undo it).
  *  marker: a new entry's marker (charges, credits): once any attempt of it was sent and logged, it is never proposed again.
- *  check gets the write's HTTP status (none: no answer); say: the reply's text instead of the engine's (a write that landed differently). */
-export type Change = { what: string; old: string | null; new: string; items: Json[]; revert?: Json; note?: string; marker?: string;
-  check(r: Reader, status?: number): Promise<{ ok: boolean; seen: string; ref?: number; say?: string }> };   // note: more lines for the form
+ *  check gets the write's HTTP status and answer (none: no answer); nothing: the read-back proved nothing landed (an error answer then does not block a retry); say: the reply's text instead of the engine's (a write that landed differently).
+ *  route: the write goes to this route, not under the target (a child of a row the plan read as the target's; it must match the action's route);
+ *  its items are sent as they are, without the parent key. */
+export type Change = { what: string; old: string | null; new: string; items: Json[]; revert?: Json; note?: string; marker?: string; route?: string;
+  check(r: Reader, status?: number, text?: string): Promise<{ ok: boolean; seen: string; ref?: number; say?: string; more?: string; nothing?: true; made?: true }> };   // note: more lines for the form; text: the write's answer; more: lines after DONE; made: the read-back proves it written even after an error answer
 export type Plan = { noop?: string; done?: string; changes: Change[] };   // noop/done may keep the one change: a batch lists it as already set
 /** kinds: the kind argument's values and their collection ("tenant" -> "Tenants").
  *  collectionPost: the write goes to /{coll} itself (no per-record route) and replaces the record's whole row: the one item is that row as read, with the change. */
@@ -33,6 +36,14 @@ export type Plan = { noop?: string; done?: string; changes: Change[] };   // noo
  *  label: a model without Name: the fields the engine reads for the target (with PropertyID) and the record's name made from them. */
 export type Action = { name: string; tool: Json; kinds: Record<string, string>; path: (coll: string, id: number) => string; parentKey: string; collectionPost?: true; unproven?: true;
   money?: true; retype?: (ch: Change) => string | null; noUndo?: (ch: Change) => string; batch?: true; label?: { fields: string; name(rec: Json): string };
+  /** scope: the allow-list is not the property: the record's key field must be listed in that setting (meter types are company-wide; propertyId is then 0).
+   *  createIn: the one new row (its parentKey = the target, its PropertyID = the target's) is POSTed to this collection, not under the target. */
+  scope?: { key: string; setting: string; noun: string }; createIn?: string; route?: RegExp;
+  /** single: a route change is sent as its one item (an object), not as a list (a workflow endpoint that takes one model). */
+  single?: true;
+  /** steps: a single call's plan may hold several changes, written in order as one confirmed batch; the plan must be resumable (re-planned before
+   *  each write, its first change is the next one still to do). */
+  steps?: true;
   plan(r: Reader, t: Target, args: Json): Promise<Plan> };
 
 const UDF_KINDS: Record<string, string> = { tenant: "Tenants", unit: "Units", property: "Properties", prospect: "Prospects" };
@@ -48,8 +59,11 @@ export const WRITE_INSTRUCTIONS = "\nWRITES (limited test, test property only): 
   "post_charge (only when money writes are switched on) posts ONE charge dated today to a tenant; the user confirms and types the amount again, and this server cannot undo it. " +
   "credit_tenant (money, like post_charge) gives ONE credit dated today to a tenant, lowering the balance; this server cannot undo it. " +
   "set_recurring_charge (money) adds a tenant's recurring charge (Frequency 1) from a future month's first day, changes its amount, or ends it (sets a To date; never deletes); add and amount ask for the amount again. " +
+  "meter_types lists meter types and their setup. add_meter puts ONE meter on a unit (utility, meter number, meter type, previous reading); it cannot be removed. " +
+  "set_meter_type adds or edits ONE part of an MU-Plus meter type (part uom, rate_variable, rate, calculation or statement_field; with edit: an existing row; nothing is deleted) or sets its comment (part comment). " +
   "set_meter_reading enters or corrects ONE meter's current reading and date (call meters first for the id); set_meter_readings does 2 to 25 with one confirmation; nothing is posted or billed. " +
   "post_charges (money) posts 2 to 25 charges like post_charge in one form; the user types the total again; a reply starting PARTLY WRITTEN says which were posted. " +
+  "post_utility_readings (money) posts the entered readings of one listed utility at one property as charges dated today (one posting; the user types the expected total again; this server cannot roll it back). " +
   "undo_last_write puts back the value this server's last custom field, unit field, meter reading or recurring charge amount / end date write (or whole set_custom_fields batch) replaced (not notes, market rent, charges or credits). " +
   "The user confirms every write in a form; never say a write was made unless the reply starts with DONE (ALREADY WRITTEN: it was there before, nothing was sent).";
 const READ_TOOLS = [
@@ -69,6 +83,10 @@ const READ_TOOLS = [
     description: "Rent Manager: the utility meters of one property or one unit (give one of them): id | unit | utility | meter number | meter type | previous reading on date | current reading on date | billing month/year | pending / approval. set_meter_reading takes the id. Read-only.",
     inputSchema: { type: "object", properties: { property: { type: "integer", description: "PropertyID" }, unit: { type: "integer", description: "UnitID" } } },
     annotations: { title: "Utility meters and readings", readOnlyHint: true, idempotentHint: true, openWorldHint: true } },
+  { name: "meter_types", title: "Meter types and their setup",
+    description: "Rent Manager: the utility meter types (id | name | short name | Standard or MU-Plus) with their setup: units of measure; a standard type's calculation, variables, flat and minimum charge; an MU-Plus type's rate variables with every dated rate, calculation rows and statement fields. With id: that type only. Read-only.",
+    inputSchema: { type: "object", properties: { id: { type: "integer", description: "MeterTypeID (optional)" } } },
+    annotations: { title: "Meter types and their setup", readOnlyHint: true, idempotentHint: true, openWorldHint: true } },
   { name: "write_access", title: "What this login may change",
     description: "Rent Manager: what this login may change with this server, one line per write action (OK / MISSING / UNKNOWN), the exact privilege to enable in Rent Manager for each MISSING one, and which properties are writable. Call it when a write is refused (for example 'Insufficient privileges') or when the user asks what the login may do. Read-only.",
     inputSchema: { type: "object", properties: {} },
@@ -186,7 +204,7 @@ function collectionBody(a: Action, ch: Change, t: Target): Json[] {
   if (ch.items.length !== 1) throw no(`${ch.items.length} change items for a collection-level write (exactly one is allowed)`);
   if (!it || typeof it !== "object" || Array.isArray(it)) throw no("the change item is not a row");
   if (it[a.parentKey] !== t.id) throw no(`the row's ${a.parentKey} is not ${t.id}`);
-  if (it.PropertyID !== t.propertyId) throw no(`the row's PropertyID is not ${t.propertyId}`);
+  if (!a.scope && it.PropertyID !== t.propertyId) throw no(`the row's PropertyID is not ${t.propertyId}`);
   const bad = Object.keys(it).filter((k) => !(typeof it[k] === "string" || typeof it[k] === "boolean" || (typeof it[k] === "number" && Number.isFinite(it[k]))));
   if (bad.length) throw no(`the value of ${bad.join(", ")} is not text, a number or true/false`);
   return [it];
@@ -198,27 +216,31 @@ function collectionBody(a: Action, ch: Change, t: Target): Json[] {
 export async function runWrite(ctx: Ctx, a: Action, rows: Json[] | Json, responses: Record<string, unknown> | undefined, o: { expect?: string[]; undoOf?: string; title?: string } = {}): Promise<string | InputRequiredResult> {
   if (!ctx.rmWrite) throw new NotRun("writes are off (RM_WRITE is not 1).");
   if (Array.isArray(rows) && a.retype && !a.batch) throw new NotRun(`${a.name} writes one row at a time (the amount is typed again for each).`);
-  const write = ctx.rmWrite, many = Array.isArray(rows), r = reader(ctx), all: { args: Json; t: Target; ch: Change; head: string; skip?: string }[] = [];
-  for (const [i, args] of (many ? rows : [rows]).entries()) {
+  const write = ctx.rmWrite, r = reader(ctx), all: { args: Json; t: Target; ch: Change; head: string; skip?: string }[] = [];
+  let many = Array.isArray(rows);
+  for (const [i, args] of (Array.isArray(rows) ? rows : [rows]).entries()) {
     try {
       const coll = a.kinds[args.kind], id = Number(args.id);
       if (!coll || !Number.isInteger(id) || id < 1) throw new NotRun(`kind must be ${Object.keys(a.kinds).join(", ")}; id the record's id (a whole number)`);
-      const rec = await get(ctx, `/${coll}/${id}`, { fields: a.label ? `${a.label.fields},PropertyID` : "Name,PropertyID" });
+      const sc = a.scope ?? { key: "PropertyID", setting: "RM_WRITE_PROPERTIES", noun: "property" };
+      const rec = await get(ctx, `/${coll}/${id}`, { fields: `${a.label ? a.label.fields : "Name"},${sc.key}` });
       if (!rec) throw new NotRun(`No ${args.kind} ${id} (or this login cannot see it).`);
-      const t: Target = { kind: args.kind, coll, id, name: a.label ? a.label.name(rec) : String(rec.Name ?? ""), propertyId: Number(rec.PropertyID) || 0 };
-      const allowed = new Set(String(ctx.env.RM_WRITE_PROPERTIES ?? "").split(",").map((s) => s.trim()).filter(Boolean));
-      if (!t.propertyId || !allowed.has(String(t.propertyId))) throw new NotRun(`${t.kind} ${id} is on property ${t.propertyId || "(none)"}, which is not a test property. Writes are limited to the properties listed in RM_WRITE_PROPERTIES.`);
+      const sid = Number(rec[sc.key]) || 0, t: Target = { kind: args.kind, coll, id, name: a.label ? a.label.name(rec) : String(rec.Name ?? ""), propertyId: a.scope ? 0 : sid, scope: `${sc.noun} ${sid}` };
+      const allowed = new Set(String(ctx.env[sc.setting] ?? "").split(",").map((s) => s.trim()).filter(Boolean));
+      if (a.scope && (!sid || !allowed.has(String(sid)))) throw new NotRun(`${t.kind} ${id} is ${sc.noun} ${sid || "(none)"}, which is not listed in ${sc.setting} (empty: every ${sc.noun} write is refused).`);
+      if (!sid || !allowed.has(String(sid))) throw new NotRun(`${t.kind} ${id} is on property ${sid || "(none)"}, which is not a test property. Writes are limited to the properties listed in RM_WRITE_PROPERTIES.`);
       const plan = await a.plan(r, t, args), head = `${t.kind} ${id} ${many ? JSON.stringify(t.name) : `"${t.name}"`}`;   // read right before the write on the confirmed call; a batch escapes the name (see one())
       if (!many && plan.noop) return `NO CHANGE: ${head}: ${plan.noop}`;
       if (!many && plan.done) return `ALREADY WRITTEN: ${head}: ${plan.done}`;
       if (!plan.changes.length && plan.done) throw new NotRun(`${head}: already written: ${plan.done} Leave this row out`);   // a batch row with nothing to list (a charge found by its marker)
-      if (plan.changes.length !== 1) throw new ToolError(`${a.name} proposed ${plan.changes.length} changes; one is supported`);
+      if (plan.changes.length !== 1 && !(a.steps && !many && plan.changes.length > 1)) throw new ToolError(`${a.name} proposed ${plan.changes.length} changes; one is supported`);
       // any sent attempt of this marked entry, whatever its read-back said, blocks it (a privilege refusal that left nothing is flagged refused)
       const mk = plan.changes[0].marker, sent = mk === undefined ? undefined : logLines(ctx).filter((l) => l.marker === mk && l.result !== "declined" && !l.refused).at(-1);
-      if (sent) throw new NotRun(`this same ${plan.changes[0].what} was sent before (${sent.ts}, result ${sent.result}, id ${sent.ref ?? "unknown"}). Check the tenant's ledger in Rent Manager; to post another, change the comment.`);
-      all.push({ args, t, ch: plan.changes[0], head, skip: plan.noop ?? plan.done });
+      if (sent) throw new NotRun(`this same ${plan.changes[0].what} was sent before (${sent.ts}, result ${sent.result}, id ${sent.ref ?? "unknown"}). ${a.single ? "Check the posting in Rent Manager; the same readings are never sent again." : "Check the tenant's ledger in Rent Manager; to post another, change the comment."}`);
+      for (const ch of plan.changes) all.push({ args, t, ch, head, skip: plan.noop ?? plan.done });
     } catch (e) { throw many && e instanceof NotRun ? new NotRun(`row ${i + 1}: ${e.message.replace(/\.$/, "")}. Nothing was proposed.`) : e; }
   }
+  many ||= all.length > 1;   // a steps plan is written like a batch: one form, in order, each step re-planned and read back
   // a new entry (old null) is the same only when everything it writes is (two charges of one tenant are fine, the identical one twice is not)
   const same = (x: (typeof all)[0]) => JSON.stringify([x.t.coll, x.t.id, x.ch.what, x.ch.old === null ? x.ch.new : ""]);
   all.forEach((x, j) => { const i = all.findIndex((y) => same(y) === same(x)); if (i < j) throw new NotRun(x.ch.old === null ? `rows ${i + 1} and ${j + 1} are the same ${x.ch.what} for ${x.t.kind} ${x.t.id}. Nothing was proposed.` : `rows ${i + 1} and ${j + 1} change the same field (${x.t.kind} ${x.t.id} ${x.ch.what}). Nothing was proposed.`); });
@@ -242,9 +264,9 @@ export async function runWrite(ctx: Ctx, a: Action, rows: Json[] | Json, respons
   if (ans.kind !== "elicit")
     return inputRequired({ inputRequests: { [key]: inputRequired.elicit({
       message: `${o.title ? o.title + "\n" : ""}` + (many ? `Rent Manager changes (${go.length}), please confirm all or none:\n` +
-        go.map((x, i) => `${i + 1}. ${x.head} (property ${x.t.propertyId}): ${one(x.ch.what)}: ${now(x.ch.old)} -> ${next(x.ch.new)}${x.ch.note ? `\n   ${x.ch.note.replace(/\n/g, "\n   ")}` : ""}`).join("\n")
+        go.map((x, i) => `${i + 1}. ${x.head} (${x.t.scope}): ${one(x.ch.what)}: ${now(x.ch.old)} -> ${next(x.ch.new)}${x.ch.note ? `\n   ${x.ch.note.replace(/\n/g, "\n   ")}` : ""}`).join("\n")
         + (already ? `\n${already}` : "") + (again !== null ? `\nTotal: ${again}` : "") + "\nThey are written one at a time in this order; the first that fails stops the rest."
-        : `Rent Manager change, please confirm:\n${go[0].head} (property ${go[0].t.propertyId})\n${cap(go[0].ch.what)}\nNow: ${now(go[0].ch.old)}\nNew: ${next(go[0].ch.new)}`) + (a.collectionPost ? `\nThe whole ${go[0].t.kind} row is sent back as read (${Object.keys(go[0].ch.items[0] ?? {}).length} fields), Rent Manager replaces the row.` : "")
+        : `Rent Manager change, please confirm:\n${go[0].head} (${go[0].t.scope})\n${cap(go[0].ch.what)}\nNow: ${now(go[0].ch.old)}\nNew: ${next(go[0].ch.new)}`) + (a.collectionPost ? `\nThe whole ${go[0].t.kind} row is sent back as read (${Object.keys(go[0].ch.items[0] ?? {}).length} fields), Rent Manager replaces the row.` : "")
         + (!many && go[0].ch.note ? `\n${go[0].ch.note}` : "") + (again !== null ? `\nType the ${what} again to confirm it.${last}` : ""),
       // the retyped amount has no default: only the person can fill it (the SDK does not check the answer: runWrite does)
       requestedSchema: { type: "object", properties: { confirm: { type: "boolean", title: many ? `Write these ${go.length} changes to Rent Manager` : "Write this change to Rent Manager", default: false },
@@ -262,14 +284,16 @@ export async function runWrite(ctx: Ctx, a: Action, rows: Json[] | Json, respons
   if (busy.has(key)) throw new NotRun("this same change is being written right now; nothing more was sent.");
   busy.add(key);
   try {
-    const P = W.map(({ t }) => {
+    const P = W.map(({ t, ch }) => {
+      if (ch.route !== undefined) { if (!a.route?.test(ch.route)) throw new ToolError(`${a.name}: write path ${ch.route} is not one this action writes to; nothing was sent.`); return ch.route; }
       const p = a.path(t.coll, t.id);
-      if (a.collectionPost ? p !== `/${t.coll}` : !p.startsWith(`/${t.coll}/${t.id}/`)) throw new ToolError(`${a.name}: write path ${p} is not ${a.collectionPost ? `/${t.coll}` : `under /${t.coll}/${t.id}/`}; nothing was sent.`);
+      const want = a.createIn ?? (a.collectionPost ? `/${t.coll}` : undefined);
+      if (want ? p !== want : !p.startsWith(`/${t.coll}/${t.id}/`)) throw new ToolError(`${a.name}: write path ${p} is not ${want ?? `under /${t.coll}/${t.id}/`}; nothing was sent.`);
       return p;
     });
     /** One POST, its answer, the read-back, one log line. Returns, never throws, once the POST was sent: a batch reports every row. */
-    const put = async (w: (typeof W)[0], ch: Change, p: string): Promise<{ ok: boolean; text: string; seen?: string; ref?: number; logged: boolean }> => {
-      const body = a.collectionPost ? collectionBody(a, ch, w.t) : ch.items.map((i) => ({ ...i, [a.parentKey]: w.t.id }));
+    const put = async (w: (typeof W)[0], ch: Change, p: string): Promise<{ ok: boolean; text: string; seen?: string; ref?: number; more?: string; logged: boolean }> => {
+      const body = a.collectionPost || a.createIn ? collectionBody(a, ch, w.t) : ch.route !== undefined ? (a.single ? ch.items[0] : ch.items) : ch.items.map((i) => ({ ...i, [a.parentKey]: w.t.id }));
       let res: { status: number; text: string };
       try { res = await write(p, body); }
       catch (e) {
@@ -280,7 +304,7 @@ export async function runWrite(ctx: Ctx, a: Action, rows: Json[] | Json, respons
         const cc = await ch.check(r).catch(() => undefined), seen = cc?.seen, s = seen === undefined ? "unknown (could not read it back)" : `'${seen}'`;
         return { ok: false, seen, ref: cc?.ref, logged: log(ctx, { ...w.entry, after: s, ref: cc?.ref, result: "no answer" }), text: `${cc?.say ? cc.say + " " : ""}No answer from Rent Manager (${(e as Error).name}); the change MAY have been written. ${cap(one(ch.what))} now reads ${s} (wanted '${ch.new}'). Check it before trying again.` };
       }
-      if (a.collectionPost && res.status >= 200 && res.status < 300) {   // the answer names the saved row: any other row means the POST went somewhere else
+      if ((a.collectionPost || a.createIn) && res.status >= 200 && res.status < 300) {   // the answer names the saved row: any other row means the POST went somewhere else
         let got: unknown = null; try { got = JSON.parse(res.text); } catch { /* empty or not JSON: the read-back decides */ }
         const rows: any[] | null = Array.isArray(got) ? got : got && typeof got === "object" ? [got] : null;
         if (rows && !(rows.length === 1 && rows[0]?.[a.parentKey] === w.t.id)) {
@@ -289,11 +313,11 @@ export async function runWrite(ctx: Ctx, a: Action, rows: Json[] | Json, respons
         }
       }
       // a read-back that fails is logged too: unlogged, a replayed approval could send the change again
-      const c: { ok: boolean; seen?: string; ref?: number; say?: string; err?: string } = await ch.check(r, res.status).catch((e) => ({ ok: false, err: (e as Error).message })), ok = res.status >= 200 && res.status < 300 && c.ok;
+      const c: { ok: boolean; seen?: string; ref?: number; say?: string; more?: string; nothing?: true; made?: true; err?: string } = await ch.check(r, res.status, res.text).catch((e) => ({ ok: false, err: (e as Error).message })), ok = ((res.status >= 200 && res.status < 300) || c.made === true) && c.ok;
       // a privilege refusal that left nothing behind (read back, no new entry) does not block sending the same marked entry again
-      const refused = !!ch.marker && res.status >= 400 && /Insufficient privileges/i.test(res.text) && c.seen !== undefined && c.ref === undefined;
+      const refused = !!ch.marker && res.status >= 400 && !c.made && ((/Insufficient privileges/i.test(res.text) && c.seen !== undefined && c.ref === undefined) || c.nothing === true);
       const logged = log(ctx, { ...w.entry, after: c.seen ?? "unknown (could not read it back)", ref: c.ref, status: res.status, result: ok ? "written" : "failed", ...(refused ? { refused: true } : {}) });
-      return { ok, seen: c.seen, ref: c.ref, logged, text: c.say ?? (c.seen === undefined ? `Rent Manager answered HTTP ${res.status}; ${one(ch.what)} could not be read back (${c.err}). Check it before trying again.`
+      return { ok, seen: c.seen, ref: c.ref, more: c.more, logged, text: c.say ?? (c.seen === undefined ? `Rent Manager answered HTTP ${res.status}; ${one(ch.what)} could not be read back (${c.err}). Check it before trying again.`
         : `Rent Manager answered HTTP ${res.status}; ${one(ch.what)} now reads '${c.seen}' (wanted '${ch.new}'). ${res.text.slice(0, 300)}`) };
     };
     if (!many) {
@@ -302,7 +326,7 @@ export async function runWrite(ctx: Ctx, a: Action, rows: Json[] | Json, respons
       return (ch.old === null ? `DONE: ${head} ${ch.what} added (confirmed by the user, read back from Rent Manager; id ${c.ref}).`
         : `DONE: ${head} ${ch.what} changed from '${ch.old}' to '${c.seen}' (confirmed by the user, read back from Rent Manager).`) +
         (c.logged ? "" : " WARNING: the write happened, but local/write_log.jsonl did not record it, so undo_last_write will not know about it.") +
-        (a.money && !ch.revert ? ` ${a.noUndo?.(ch) ?? "This server cannot undo or void it; to remove it, reverse it in Rent Manager."}` : "");
+        (a.money && !ch.revert ? ` ${a.noUndo?.(ch) ?? "This server cannot undo or void it; to remove it, reverse it in Rent Manager."}` : "") + (c.more ? `\n${c.more}` : "");
     }
     const tail = a.money && W.some((w) => !w.ch.revert) ? "\nThis server cannot undo or void what it wrote; to remove a row, reverse it in Rent Manager." : "";
     const out: [boolean, string, string][] = [];
@@ -470,6 +494,8 @@ const SERVER_KEYS = ["CreateDate", "CreateUserID", "UpdateDate", "UpdateUserID"]
 // Look server-set (vacancy, the last listing feed run): never sent, but compared after the write, so a change is reported.
 // Rent Manager renumbers SortOrder (a global position) by itself, unrelated to our write (live 2026-12-11): sent back as read, not compared.
 const NOT_COMPARED = ["SortOrder"];
+// Rent Manager raises ConcurrencyID on every save (live 2026-12-11, a meter reading): sent back as read, never compared after a write.
+const SAVE_STAMP = ["ConcurrencyID"];
 const NOT_SENT = ["IsVacant", "LastSuccessfulOnlineListingsPosting"];
 // live: a GET without fields leaves out defaults (0, -1, false, NotSet); named in fields they come back, so they are sent back as read
 const UNIT_READ = [...UNIT_KEYS, ...NOT_SENT, ...SERVER_KEYS].join(",");
@@ -522,7 +548,7 @@ const setUnitField: Action = {
       check: async () => {
         // every key before and after (null and not returned are the same), except the changed one and the server's stamps
         const now = await read(), seen = f.show(now[key]);
-        const diff = [...new Set([...Object.keys(snap), ...Object.keys(now)])].filter((k) => k !== key && !SERVER_KEYS.includes(k) && !NOT_COMPARED.includes(k) && JSON.stringify(now[k] ?? null) !== JSON.stringify(snap[k] ?? null))
+        const diff = [...new Set([...Object.keys(snap), ...Object.keys(now)])].filter((k) => k !== key && !SERVER_KEYS.includes(k) && !NOT_COMPARED.includes(k) && !SAVE_STAMP.includes(k) && JSON.stringify(now[k] ?? null) !== JSON.stringify(snap[k] ?? null))
           .concat(kidsDiff(k0, await kids(), "HistorySystemNotes"));
         return { ok: seen === want && !diff.length, seen: seen + (diff.length ? `; ALSO CHANGED: ${diff.join(", ")}` : "") };
       } }] };
@@ -712,13 +738,13 @@ const setRecurringCharge: Action = {
           if (x.RecurringChargeID === tid) continue;
           const y = now.find((z) => z.RecurringChargeID === x.RecurringChargeID);
           if (!y) { bad.push(`REMOVED: ${x.RecurringChargeID}`); continue; }
-          const d = [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => !SERVER_KEYS.includes(k) && JSON.stringify(x[k] ?? null) !== JSON.stringify(y[k] ?? null));
+          const d = [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => !SERVER_KEYS.includes(k) && !SAVE_STAMP.includes(k) && JSON.stringify(x[k] ?? null) !== JSON.stringify(y[k] ?? null));
           if (d.length) bad.push(`ALSO CHANGED: recurring charge ${x.RecurringChargeID} (${d.join(", ")})`);
         }
         const added = now.filter((z) => !was.has(z.RecurringChargeID)), hit = mode === "add" ? (added.length === 1 ? added[0] : undefined) : now.find((z) => z.RecurringChargeID === tid);
         if (mode === "add" ? added.length !== 1 : added.length) bad.push(`${added.length} new rows${added.length ? ` (${added.map((z) => z.RecurringChargeID).join(", ")})` : ""}`);
         if (hit) {
-          const keys = mode === "add" ? Object.keys(sent) : [...new Set([...Object.keys(sent), ...Object.keys(row!), ...Object.keys(hit)])].filter((k) => !SERVER_KEYS.includes(k));
+          const keys = mode === "add" ? Object.keys(sent) : [...new Set([...Object.keys(sent), ...Object.keys(row!), ...Object.keys(hit)])].filter((k) => !SERVER_KEYS.includes(k) && !SAVE_STAMP.includes(k));
           const want = mode === "add" ? sent : { ...row, ...set }, d = keys.filter((k) => rcNorm(k, want[k]) !== rcNorm(k, hit[k]));
           if (d.length) bad.push(`DIFFERS from what was sent: ${d.join(", ")}`);
         } else if (mode !== "add") bad.push(`REMOVED: ${tid}`);
@@ -734,6 +760,9 @@ const METER_READ = [...METER_KEYS, ...SERVER_KEYS].join(",");
 const METER_ARGS = ["kind", "id", "reading", "date", "allow_unusual"];   // kind: added by writeCall
 const q4 = (x: unknown) => Math.round(Number(x) * 1e4), r4 = (n: number) => String(n / 1e4);   // readings have up to 4 decimals: compared as whole numbers
 const readingOf = (v: unknown, d: unknown) => (v == null ? "" : `${r4(q4(v))} on ${day(d)}`);   // one format for Now, New, the read-back and the undo's expect
+/** Why a meter row is not a plain reading ("" = it is). Enums come back as names; a value not read counts too (spec enums eMeterApprovalStatus, eUtilityReadingsTypes). */
+const meterWhy = (x: Json) => x.IsPending !== false ? "pending (IsPending)" : x.ApprovalStatus !== "NotSet" ? `in approval (ApprovalStatus ${x.ApprovalStatus})`
+  : Number(x.ServiceManagerIssueID ?? 0) > 0 ? `linked to service issue ${x.ServiceManagerIssueID} (a meter swap)` : !["NotSet", "Standard"].includes(x.ReadingType) ? `a ${x.ReadingType} reading (only standard readings)` : "";
 const NO_METERS = "a meter is set up in the program: Services > Meter Readings (pick the utility and property, enter a meter number and previous reading for the unit)";
 const setMeterReading: Action = {
   unproven: true, name: "set_meter_reading", kinds: { meter: "UtilityMeterReadings" }, path: (c) => `/${c}`, parentKey: "UtilityMeterReadingID", collectionPost: true,
@@ -757,9 +786,7 @@ const setMeterReading: Action = {
     const odd = Object.keys(snap).filter((k) => !METER_READ.split(",").includes(k) || (snap[k] !== null && typeof snap[k] === "object"));
     if (odd.length) throw new NotRun(`meter ${t.id} has a field this server does not know (${odd.join(", ")}); not written`);
     if (snap.UtilityMeterReadingID !== t.id || snap.PropertyID !== t.propertyId) throw new NotRun(`meter ${t.id} reads id ${snap.UtilityMeterReadingID} on property ${snap.PropertyID}, not ${t.id} on ${t.propertyId}. Nothing was proposed.`);
-    // enums come back as names; a value not read is refused too (spec enums eMeterApprovalStatus, eUtilityReadingsTypes)
-    const why = snap.IsPending !== false ? "pending (IsPending)" : snap.ApprovalStatus !== "NotSet" ? `in approval (ApprovalStatus ${snap.ApprovalStatus})`
-      : Number(snap.ServiceManagerIssueID ?? 0) > 0 ? `linked to service issue ${snap.ServiceManagerIssueID} (a meter swap)` : !["NotSet", "Standard"].includes(snap.ReadingType) ? `a ${snap.ReadingType} reading (only standard readings)` : "";
+    const why = meterWhy(snap);
     if (why) throw new NotRun(`meter ${t.id} is ${why}; this tool changes only plain readings. Do it in the program.`);
     const kids = () => children(r, `/${t.coll}/${t.id}`, "UtilityMeterReadingID", METER_EMBEDS), k0 = await kids();
     noKids(k0, `meter ${t.id}`);
@@ -784,7 +811,7 @@ const setMeterReading: Action = {
       check: async () => {
         // every key before and after except the two sent and the server's stamps; the posted history must not grow (nothing posted)
         const now = await read(), seen = readingOf(now.CurrentReading, now.CurrentReadingDate), h = (await hist()).length;
-        const diff = [...new Set([...Object.keys(snap), ...Object.keys(now)])].filter((k) => !["CurrentReading", "CurrentReadingDate", ...SERVER_KEYS].includes(k) && JSON.stringify(now[k] ?? null) !== JSON.stringify(snap[k] ?? null));
+        const diff = [...new Set([...Object.keys(snap), ...Object.keys(now)])].filter((k) => !["CurrentReading", "CurrentReadingDate", ...SERVER_KEYS, ...SAVE_STAMP].includes(k) && JSON.stringify(now[k] ?? null) !== JSON.stringify(snap[k] ?? null));
         const kd = kidsDiff(k0, await kids()), bad = [...(diff.length || kd.length ? [`ALSO CHANGED: ${[...diff, ...kd].join(", ")}`] : []), ...(h !== h0.length ? [`POSTED: ${h} posted readings, ${h0.length} before`] : [])];
         return { ok: seen === want && !bad.length, seen: seen + (bad.length ? `; ${bad.join("; ")}` : "") };
       } }];
@@ -792,7 +819,582 @@ const setMeterReading: Action = {
   },
 };
 
-export const ACTIONS: Action[] = [setCustomField, addNote, setMarketRent, setUnitField, postCharge, creditTenant, setRecurringCharge, setMeterReading];
+// ---- meter setup (unproven). A meter on a unit is a new row of /UtilityMeterReadings; an MU-Plus meter type is company-wide, so its writes are
+// allowed by RM_WRITE_METER_TYPES (not the property list). Only new rows are added: nothing existing is edited or deleted (one exception: the type's
+// units of measure, set once on a type that has no rows yet, by sending its whole row back like set_unit_field).
+const NEW_METER_ARGS = ["kind", "id", "utility", "meter_number", "meter_type", "previous_reading", "previous_date"];
+const addMeter: Action = {
+  unproven: true, name: "add_meter", kinds: { unit: "Units" }, path: () => "/UtilityMeterReadings", parentKey: "UnitID", createIn: "/UtilityMeterReadings",
+  tool: { title: "Put a meter on a unit (asks the user to confirm)",
+    description: "Rent Manager WRITE: add ONE utility meter to one unit: the utility (it must be linked to the unit's property), the meter number (unique across all meters), the meter type (given explicitly; the unit then does not use the default type) and the previous reading and its date. Refused when the unit already has a meter for that utility. The user is shown the meter in a form and must confirm; nothing is written without that. A meter cannot be removed through the API or by this server. Nothing is billed: readings are entered with set_meter_reading and posted in the program.",
+    inputSchema: { type: "object", properties: { id: { type: "integer", description: "UnitID" }, utility: { type: "integer", description: "UtilityID (query Utilities)" },
+      meter_number: { type: "string", description: "the meter's number or serial, up to 30 letters, digits, spaces, . _ / -" }, meter_type: { type: "integer", description: "MeterTypeID (see meter_types)" },
+      previous_reading: { type: ["number", "string"], description: "the last reading, 0 or more, up to 4 decimals" }, previous_date: { type: "string", description: "its date, YYYY-MM-DD, not in the future" } },
+      required: ["id", "utility", "meter_number", "meter_type", "previous_reading", "previous_date"], additionalProperties: false },
+    annotations: { title: "Put a meter on a unit", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true } },
+  async plan(r, t, a) {
+    const extra = Object.keys(a).filter((k) => !NEW_METER_ARGS.includes(k));
+    if (extra.length) throw new NotRun(`add_meter takes only id, utility, meter_number, meter_type, previous_reading and previous_date (not ${extra.join(", ")}); the user confirms in a form.`);
+    const uid = Number(a.utility), mtid = Number(a.meter_type), num = String(a.meter_number ?? "").trim(), raw = String(a.previous_reading ?? "").trim(), pd = String(a.previous_date ?? "").trim();
+    if (!Number.isInteger(uid) || uid < 1 || !Number.isInteger(mtid) || mtid < 1) throw new NotRun("utility and meter_type are ids (whole numbers).");
+    // no comma or semicolon: the number goes into a filter
+    if (!/^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,29}$/.test(num)) throw new NotRun(`meter number '${num}' is not accepted: up to 30 letters, digits, spaces, . _ / - (starting with a letter or digit).`);
+    if (!/^\d{1,9}(\.\d{1,4})?$/.test(raw)) throw new NotRun(`previous reading '${raw}' is not accepted: a number, 0 or more, with up to 4 decimals.`);
+    if (!isDay(pd) || pd > localTime(r.now()).slice(0, 10)) throw new NotRun(`previous date '${pd}' is not accepted: a date (YYYY-MM-DD), not in the future.`);
+    const ut = (await r.get(`/Utilities/${uid}`, { fields: "UtilityID,Name,UtilityProperties", embeds: "UtilityProperties" })) as Json | null;
+    if (!ut) throw new NotRun(`No utility ${uid} (or this login cannot see it).`);
+    const un = String(ut.Name ?? "").trim();
+    if (!(Array.isArray(ut.UtilityProperties) ? ut.UtilityProperties : []).some((x: Json) => x?.PropertyID === t.propertyId)) throw new NotRun(`utility '${un}' (${uid}) is not linked to property ${t.propertyId}; link it in the program (Services > Utilities > Properties) first.`);
+    const mt = (await r.get(`/MeterTypes/${mtid}`, { fields: "MeterTypeID,Name,IsMUPlus" })) as Json | null;
+    if (!mt || mt.MeterTypeID !== mtid) throw new NotRun(`No meter type ${mtid} (see meter_types).`);
+    const mine = async () => (((await r.get("/UtilityMeterReadings", { filters: `UnitID,eq,${t.id}`, fields: "UtilityMeterReadingID,UnitID,UtilityID,MeterNumber,MeterTypeID,UseDefaultMeterType,PreviousReading,PreviousReadingDate,PropertyID", pageSize: "1000" })) ?? []) as Json[])
+      .filter((x) => x.UnitID === t.id && x.UtilityID === uid);
+    const has = await mine(), want = `meter ${num}, type '${String(mt.Name ?? "").trim()}' (${mtid}), previous reading ${r4(q4(raw))} on ${pd}`;
+    const same = (x: Json) => String(x.MeterNumber ?? "").trim() === num && x.MeterTypeID === mtid && x.UseDefaultMeterType === false && q4(x.PreviousReading) === q4(raw) && day(x.PreviousReadingDate) === pd;
+    if (has.length === 1 && same(has[0])) return { done: `the meter is there (UtilityMeterReadingID ${has[0].UtilityMeterReadingID}).`, changes: [] };
+    if (has.length) throw new NotRun(`unit ${t.id} already has a meter for utility '${un}' (UtilityMeterReadingID ${has.map((x) => x.UtilityMeterReadingID).join(", ")}, meter ${has.map((x) => String(x.MeterNumber ?? "").trim()).join(", ")}); this tool does not change or replace meters.`);
+    // every meter's number, compared here without case (whether Rent Manager's eq filter ignores case is not known)
+    const every = ((await r.get("/UtilityMeterReadings", { fields: "UtilityMeterReadingID,MeterNumber,UnitID", pageSize: "1000" })) ?? []) as Json[];
+    if (every.length >= 1000) throw new NotRun("there are too many meters to check the meter number is unique; nothing was proposed.");
+    const dup = every.filter((x) => ci(x.MeterNumber) === ci(num));
+    if (dup.length) throw new NotRun(`meter number '${num}' is already used (UtilityMeterReadingID ${dup[0].UtilityMeterReadingID}, unit ${dup[0].UnitID}); Rent Manager wants it unique across all units and utilities.`);
+    const item = { UtilityID: uid, PropertyID: t.propertyId, MeterNumber: num, MeterTypeID: mtid, UseDefaultMeterType: false, PreviousReading: q4(raw) / 1e4, PreviousReadingDate: `${pd}T00:00:00`, UnitID: t.id };
+    return { changes: [{ what: `meter for utility '${un}'`, old: null, new: want, items: [item],
+      note: `The unit gets meter type ${mtid} itself (not the property's default type).\nA meter cannot be removed through Rent Manager's API, and this server does not remove it.`,
+      check: async () => {
+        const now = await mine(), x = now.length === 1 ? now[0] : undefined;
+        return { ok: !!x && same(x), seen: x ? `meter ${String(x.MeterNumber ?? "").trim()}, type ${x.MeterTypeID}${x.UseDefaultMeterType ? " (default)" : ""}, previous reading ${readingOf(x.PreviousReading, x.PreviousReadingDate)}` : `${now.length} meters of this unit for the utility`, ref: x?.UtilityMeterReadingID };
+      } }] };
+  },
+};
+
+const PLUS_READ = [...PLUS_KEYS, ...SERVER_KEYS].join(","), PLUS_LISTS = ["MeterTypePlusRateVariables", "MeterTypePlusCalculations", "MeterTypePlusStatementFields"];
+const CALC_KEYS = ["MeterTypePlusCalculationID", ...PLUS_CHILD_KEYS.MeterTypePlusCalculations], FIELD_KEYS = ["MeterTypePlusStatementFieldID", ...PLUS_CHILD_KEYS.MeterTypePlusStatementFields];
+const NAME = /^[A-Za-z][A-Za-z0-9_]{0,29}$/, ci = (x: unknown) => String(x ?? "").trim().toLowerCase();
+const q5 = (x: unknown) => Math.round(Number(x) * 1e5), r5 = (n: number) => String(n / 1e5);   // rates: up to 5 decimals, compared as whole numbers
+const keep = (x: Json, keys: string[]) => Object.fromEntries(keys.map((k) => [k, x[k] ?? null]));
+type PlusSnap = { vars: Json[]; calcs: Json[]; fields: Json[] };
+/** Every child row of an MU-Plus type, reduced to its model's own fields (the server's stamps left out): the snapshot every part compares after. */
+async function plusSnap(r: Reader, id: number): Promise<PlusSnap> {
+  const list = async (seg: string, fields: string, embeds?: string) => {
+    const x = (((await r.get(`/MeterTypesPlus/${id}/${seg}`, { fields, pageSize: "1000", ...(embeds ? { embeds } : {}) })) ?? []) as Json[]).filter((y) => y.MeterTypeID === id);
+    if (x.length >= 1000) throw new NotRun(`meter type ${id} has too many ${seg} to check; nothing was written.`);
+    return x;
+  };
+  const vars = await list("MeterTypePlusRateVariables", "MeterTypePlusRateVariableID,MeterTypeID,Name,MeterTypePlusRates", "MeterTypePlusRates");
+  if (vars.some((v) => !Array.isArray(v.MeterTypePlusRates))) throw new NotRun(`meter type ${id}: the dated rates of its rate variables could not be read; nothing was proposed.`);
+  return { vars: vars.map((v) => ({ MeterTypePlusRateVariableID: v.MeterTypePlusRateVariableID, Name: v.Name, MeterTypePlusRates: v.MeterTypePlusRates.map((x: Json) => keep(x, RATE_KEYS)).sort((x: Json, y: Json) => day(x.Date).localeCompare(day(y.Date))) })),
+    calcs: (await list("MeterTypePlusCalculations", CALC_KEYS.join(","))).map((x) => keep(x, CALC_KEYS)).sort((x, y) => x.SortOrder - y.SortOrder),
+    fields: (await list("MeterTypePlusStatementFields", FIELD_KEYS.join(","))).map((x) => keep(x, FIELD_KEYS)).sort((x, y) => x.SortOrder - y.SortOrder) };
+}
+/** What changed between two snapshots: rows gone or changed (a rate variable named in grows may only gain rate rows), and the rows added per list. */
+function plusDiff(a: PlusSnap, b: PlusSnap, grows?: number) {
+  const bad: string[] = [], added: Record<string, Json[]> = {}, ids: Record<string, string> = { vars: "MeterTypePlusRateVariableID", calcs: "MeterTypePlusCalculationID", fields: "MeterTypePlusStatementFieldID" };
+  for (const l of ["vars", "calcs", "fields"] as const) {
+    const k = ids[l];
+    for (const x of a[l]) {
+      const y = b[l].find((z) => z[k] === x[k]);
+      if (!y) { bad.push(`REMOVED: ${l} ${x[k]}`); continue; }
+      const same = l === "vars" && x[k] === grows ? x.Name === y.Name && x.MeterTypePlusRates.every((q: Json) => y.MeterTypePlusRates.some((w: Json) => JSON.stringify(w) === JSON.stringify(q)))
+        : JSON.stringify(x) === JSON.stringify(y);
+      if (!same) bad.push(`ALSO CHANGED: ${l} ${x[k]}`);
+    }
+    added[l] = b[l].filter((z) => !a[l].some((x) => x[k] === z[k]));
+  }
+  return { bad, added };
+}
+const rateShow = (x: Json) => `from ${day(x.Date)}: ${r5(q5(x.StandardRate))}${x.LowIncomeRate == null ? "" : `, low income ${r5(q5(x.LowIncomeRate))}`}${x.Description ? ` (${String(x.Description).trim()})` : ""}`;
+const plusNow = (s: PlusSnap) => [`Rate variables now (${s.vars.length}):${s.vars.map((v) => `\n  ${v.Name}: ${v.MeterTypePlusRates.map(rateShow).join("; ") || "(no dated rate)"}`).join("")}`,
+  `Calculation rows now (${s.calcs.length}):${s.calcs.map((c) => `\n  ${c.SortOrder}. ${c.VariableName} = ${c.Calculation}${c.Round == null ? "" : ` (round ${c.Round} ${c.RoundingMethod})`}`).join("")}`,
+  `Statement fields now (${s.fields.length}):${s.fields.map((f) => `\n  ${f.SortOrder}. ${f.Description ?? ""} | ${f.Title ?? ""} | ${f.Value ?? ""}`).join("")}`].join("\n");
+/** A rate as text: up to 5 decimals (the help names no limit; Rent Manager's StandardRate is a decimal), a minus allowed (a discount). */
+const rateOf = (x: unknown, what: string) => { const v = String(x ?? "").trim(); if (!/^-?\d{1,7}(\.\d{1,5})?$/.test(v)) throw new NotRun(`${what} '${v}' is not accepted: a number with up to 5 decimals (e.g. 0.12345).`); return Number(v); };
+const text = (x: unknown, what: string, max: number) => { const v = String(x ?? "").trim(); if (v.length > max || /[\x00-\x1f\x7f]/.test(v)) throw new NotRun(`${what} is not accepted: one line, up to ${max} characters.`); return v; };
+/** A calculation's expression, checked against a small grammar: numbers, C, + - * / ( ), Rate('x') / RateBlend('x') of an existing rate variable,
+ *  and the result names of earlier rows. Anything else (another function, an unknown name) is refused. */
+export function checkExpression(e: string, rates: string[], results: string[]): string {
+  const v = e.trim(), re = /\s+|(\d+(?:\.\d+)?)|(Rate|RateBlend)\s*\(\s*'([^']*)'\s*\)|([A-Za-z][A-Za-z0-9_]*)|([-+*/()])|(.)/gi, R = rates.map(ci), N = results.map(ci);
+  if (!v || v.length > 500) throw new NotRun("the expression is empty or longer than 500 characters.");
+  let want = "operand", depth = 0;
+  for (const m of v.matchAll(re)) {
+    if (m[0].trim() === "") continue;
+    if (m[6] !== undefined) throw new NotRun(`'${m[6]}' is not allowed in an expression (allowed: numbers, C, + - * / ( ), Rate('name'), RateBlend('name'), earlier results).`);
+    if (m[4] !== undefined && /^rate(blend)?$/i.test(m[4])) throw new NotRun(`${m[4]} takes the rate variable's name in single quotes: ${m[4]}('name').`);
+    if (m[3] !== undefined && !R.includes(ci(m[3]))) throw new NotRun(`${m[2]}('${m[3]}'): no rate variable '${m[3]}' on this meter type (it has: ${rates.join(", ") || "none"}).`);
+    if (m[4] !== undefined && ci(m[4]) !== "c" && !N.includes(ci(m[4]))) throw new NotRun(`'${m[4]}' is not C or the result of an earlier row (earlier results: ${results.join(", ") || "none"}).`);
+    const t = m[5];
+    if (want === "operand") {
+      if (t === "(") depth++;
+      else if (t === "-") continue;   // a minus sign
+      else if (t) throw new NotRun(`the expression has '${t}' where a number, name or '(' belongs.`);
+      else want = "operator";
+    } else if (t === ")") { if (--depth < 0) throw new NotRun("the expression's parentheses do not match."); }
+    else if (t && t !== "(") want = "operand";
+    else throw new NotRun(`the expression has '${m[0].trim()}' where an operator (+ - * /) belongs.`);
+  }
+  if (want !== "operator" || depth) throw new NotRun("the expression is incomplete (it ends in an operator, or its parentheses do not match).");
+  return v.replace(/\s+/g, " ");
+}
+/** Posted readings of this meter type (history has MeterTypeID). An empty answer may also mean this login cannot read them: the form says so. */
+async function posted(r: Reader, id: number): Promise<Json[]> {
+  const x = (((await r.get("/UtilityMeterReadingHistory", { filters: `MeterTypeID,eq,${id}`, fields: "UtilityMeterReadingHistoryID,MeterTypeID,CurrentReadingDate", pageSize: "1000" })) ?? []) as Json[]).filter((y) => y.MeterTypeID === id);
+  if (x.length >= 1000) throw new NotRun(`meter type ${id} has too many posted readings to check; nothing was written.`);
+  return x;
+}
+const POSTED0 = "Posted readings of this meter type: none read (this login may also be unable to read them; if readings were posted, check in Rent Manager).";
+const PARTS: Record<string, string[]> = { uom: ["utility_type", "uom"], rate_variable: ["variable", "date", "rate", "low_income_rate", "description"], rate: ["variable", "edit", "date", "rate", "low_income_rate", "description"],
+  calculation: ["edit", "result", "expression", "order", "round", "rounding", "description"], statement_field: ["edit", "value", "order", "title", "description"], comment: ["comment"] };
+const at = (rows: Json[], o: number) => rows.some((y) => y.SortOrder === o), lastOrder = (rows: Json[]) => rows.reduce((m, y) => Math.max(m, Number(y.SortOrder) || 0), 0);
+const orderOf = (x: unknown) => { const o = Number(x); if (!Number.isInteger(o) || o < 1 || o > 9999) throw new NotRun(`order ${x} is not accepted: a whole number from 1 to 9999.`); return o; };
+/** A new row's position: order, or after the last row (with a Post row: the free slot just below Post, else Post's own). The rows from an occupied
+ *  slot up to the next gap move up by one, the highest first, each its own step: a stop half-way leaves a gap, and the same call again continues. */
+function slot(rows: Json[], x: unknown, post?: Json) {
+  const p = post?.SortOrder, o = orderOf(x !== undefined ? x : p ? (p > 1 && !at(rows, p - 1) ? p - 1 : p) : lastOrder(rows) + 1), up: Json[] = [];
+  for (let k = o; at(rows, k); k++) up.unshift(rows.find((y) => y.SortOrder === k)!);
+  return { o, up };
+}
+/** An existing calculation row moves only to a free position (a swap would need a duplicate or a temporary slot). */
+const moveTo = (rows: Json[], x: unknown, cur: Json, name: (y: Json) => string) => {
+  const o = orderOf(x), there = rows.find((y) => y !== cur && y.SortOrder === o);
+  if (there) throw new NotRun(`position ${o} is taken by ${name(there)}; an existing row moves only to a free position (e.g. ${lastOrder(rows) + 1}): move that one away first.`);
+  return o;
+};
+/** Every calculation row in its (new) order: Post last, each expression naming only rate variables and EARLIER results. */
+function checkCalcs(rows: Json[], rates: string[]) {
+  const all = [...rows].sort((x, y) => x.SortOrder - y.SortOrder), done: string[] = [];
+  all.forEach((x, i) => {
+    if (ci(x.VariableName) === "post" && i < all.length - 1) throw new NotRun(`Post must stay the last row (after this change ${all[i + 1].VariableName} would come after it).`);
+    try { checkExpression(String(x.Calculation ?? ""), rates, done); } catch (e) { throw new NotRun(`after this change row ${x.SortOrder} ${x.VariableName} would not be valid: ${(e as Error).message.replace(/\.$/, "")}.`); }
+    done.push(String(x.VariableName));
+  });
+}
+const sendable = (x: Json) => Object.fromEntries(Object.entries(x).filter(([, v]) => v !== null));   // a row as read, its empty (null) keys left out
+/** undo_last_write's arguments for an edit: the old value of each argument given; none when an old value cannot be given back (empty). */
+const revertOf = (part: string, edit: string, a: Json, old: Json, more: Json = {}) => {
+  const ks = Object.keys(old).filter((k) => a[k] !== undefined);
+  return ks.some((k) => old[k] == null) ? {} : { revert: { part, edit, ...more, ...Object.fromEntries(ks.map((k) => [k, old[k]])) } };
+};
+const EDIT_NOTE = "Only this row is sent, with its id and every field as read but the changed ones. That Rent Manager saves it as an update of that row is not proven: if it adds a copy instead, the read-back says so, and this server cannot delete it.";
+/** Moving rows up for an insert: one step per row (an edit of its SortOrder), highest first. */
+const shiftSteps = (r: Reader, t: Target, s: PlusSnap, list: "calcs" | "fields", idKey: string, up: Json[], show: (x: Json) => string, noun: string): Change[] =>
+  up.map((x) => { const want = { ...x, SortOrder: x.SortOrder + 1 };
+    return { what: `${noun} ${x[idKey]} position (moved up for the new row)`, old: show(x), new: show(want), items: [sendable(want)], check: editCheck(r, t, s, list, idKey, want, show) }; });
+const byName = async (r: Reader, p: string, idKey: string, x: unknown, what: string): Promise<Json> => {
+  const all = ((await r.get(p, { pageSize: "1000" })) ?? []) as Json[], w = String(x ?? "").trim(), hit = /^\d+$/.test(w) ? all.filter((y) => y[idKey] === Number(w)) : all.filter((y) => ci(y.Name) === ci(w));
+  if (hit.length !== 1) throw new NotRun(`${hit.length ? "several" : "no"} ${what} '${w}' (there are: ${all.map((y) => `${y[idKey]} ${String(y.Name ?? "").trim()}`).join(", ")}).`);
+  return hit[0];
+};
+
+/** set_meter_type: one part of an MU-Plus type in RM_WRITE_METER_TYPES. Each part is its own Action (route and body differ); the tool picks one by part. */
+const plusPart = (part: string, o: { path: Action["path"]; collectionPost?: true; route?: RegExp; steps?: true; plan: (r: Reader, t: Target, a: Json, s: PlusSnap, done: Json[]) => Promise<Plan> }): Action => ({
+  unproven: true, name: "set_meter_type", kinds: { meter_type: "MeterTypesPlus" }, parentKey: "MeterTypeID", scope: { key: "MeterTypeID", setting: "RM_WRITE_METER_TYPES", noun: "meter type" },
+  path: o.path, ...(o.collectionPost ? { collectionPost: true } : {}), ...(o.route ? { route: o.route } : {}), ...(o.steps ? { steps: true } : {}), tool: {},
+  async plan(r, t, a) {
+    // a rate variable is not renamed: posting the variable row without its rates has an unknown effect on them, with them was refused live (HTTP 500)
+    if (part === "rate_variable" && a.edit !== undefined) throw new NotRun("renaming a rate variable is not done here (it may also be used by name in calculation rows). Rename it in the program (Services > Meter Types), or add a new variable.");
+    const extra = Object.keys(a).filter((k) => !["kind", "id", "part", ...PARTS[part]].includes(k));
+    if (extra.length) throw new NotRun(`set_meter_type part ${part} takes only id, part, ${PARTS[part].join(", ")} (not ${extra.join(", ")}); the user confirms in a form.`);
+    const s = await plusSnap(r, t.id), done = await posted(r, t.id);
+    // a posted type: only a new dated rate after the last posted reading, and the comment (posted charges keep their stored amount: history ChargeAmount)
+    if (done.length && !["rate", "comment"].includes(part)) throw new NotRun(`meter type ${t.id} has ${done.length} posted readings; its setup is not changed here once it has billed (a new dated rate with part rate, and the comment, are allowed).`);
+    return o.plan(r, t, a, s, done);
+  },
+});
+const plusCheck = (r: Reader, t: Target, s0: PlusSnap, list: "vars" | "calcs" | "fields", grows: number | undefined, match: (x: Json) => boolean, show: (x: Json) => string, id: string) => async () => {
+  const s1 = await plusSnap(r, t.id), { bad, added } = plusDiff(s0, s1, grows);
+  for (const l of ["vars", "calcs", "fields"] as const) if (l !== list || grows !== undefined ? added[l].length : added[l].length !== 1) bad.push(`${added[l].length} new ${l}`);
+  const x = grows !== undefined ? s1.vars.find((v) => v.MeterTypePlusRateVariableID === grows) : added[list][0], ok = !!x && match(x) && !bad.length;
+  return { ok, seen: (x ? show(x) : "(not found)") + (bad.length ? `; ${bad.join("; ")}` : ""), ref: x?.[id] };
+};
+/** Read-back of an edit (one row sent with its id): that row now reads as want, every other row of the type is unchanged, nothing added or removed. */
+const editCheck = (r: Reader, t: Target, s0: PlusSnap, list: "vars" | "calcs" | "fields", idKey: string, want: Json, show: (x: Json) => string) => async () => {
+  const s1 = await plusSnap(r, t.id), { bad, added } = plusDiff({ ...s0, [list]: s0[list].map((x) => (x[idKey] === want[idKey] ? want : x)) }, s1);
+  for (const l of ["vars", "calcs", "fields"] as const) if (added[l].length) bad.push(`${added[l].length} new ${l}`);
+  const x = s1[list].find((y) => y[idKey] === want[idKey]);
+  return { ok: !!x && !bad.length, seen: (x ? show(x) : "(not found)") + (bad.length ? `; ${bad.join("; ")}` : ""), ref: want[idKey] };
+};
+const FID = "MeterTypePlusStatementFieldID";
+/** Read-back of a statement line sent alone (new, or an edit with its id). Rent Manager may renumber the other lines, so their numbers are not
+ *  compared: their content and their order among themselves must be unchanged; an added line sits just before the line that held the first
+ *  position at or after the one sent, an edited one holds the number sent; no two lines share a number; and nothing else of the type changed. more: the lines in their order now. */
+const fieldCheck = (r: Reader, t: Target, s0: PlusSnap, want: Json) => async () => {
+  const s1 = await plusSnap(r, t.id), { bad, added } = plusDiff({ ...s0, fields: [] }, { ...s1, fields: [] }), edit = want[FID] !== undefined;
+  for (const l of ["vars", "calcs"] as const) if (added[l].length) bad.push(`${added[l].length} new ${l}`);
+  const fresh = s1.fields.filter((z) => !s0.fields.some((x) => x[FID] === z[FID])), x = edit ? s1.fields.find((y) => y[FID] === want[FID]) : fresh.length === 1 ? fresh[0] : undefined;
+  if (fresh.length !== (edit ? 0 : 1)) bad.push(`${fresh.length} new fields`);
+  const others = s0.fields.filter((f) => f[FID] !== want[FID]), body = (f: Json) => JSON.stringify([f.Description ?? null, f.Title ?? null, f.Value ?? null]);
+  for (const f of others) { const g = s1.fields.find((y) => y[FID] === f[FID]); if (!g) bad.push(`REMOVED: fields ${f[FID]}`); else if (body(g) !== body(f)) bad.push(`ALSO CHANGED: fields ${f[FID]}`); }
+  if (s1.fields.some((f, i) => i > 0 && f.SortOrder === s1.fields[i - 1].SortOrder)) bad.push("ORDER UNCLEAR: two lines now share a position number");
+  else if (x && edit) {
+    // an edit: the line holds the number sent and the others keep their order among themselves (how Rent Manager makes room is seen only for adds)
+    if (x.SortOrder !== want.SortOrder) bad.push(`ORDER: the line is at ${x.SortOrder}, not ${want.SortOrder}`);
+    if (JSON.stringify(s1.fields.filter((f) => f[FID] !== x[FID]).map((f) => f[FID])) !== JSON.stringify(others.map((f) => f[FID]))) bad.push("ORDER: the other lines changed their order");
+  } else if (x) {
+    // an add (seen live): it sits just before the line that held the first position at or after the one sent
+    const ids = others.map((f) => f[FID]), at = others.findIndex((f) => f.SortOrder >= want.SortOrder);
+    ids.splice(at < 0 ? ids.length : at, 0, x[FID]);
+    if (JSON.stringify(s1.fields.map((f) => f[FID])) !== JSON.stringify(ids)) bad.push("ORDER: the lines are not in the order wanted");
+  }
+  const lines = `Statement lines now: ${s1.fields.map((f) => `${f.SortOrder}. ${f.Title ?? ""}`).join("; ")}`;
+  return { ok: !!x && body(x) === body(want) && !bad.length, seen: (x ? fieldShow(x) : "(not found)") + (bad.length ? `; ${bad.join("; ")}; ${lines}` : ""), ref: x?.[FID], more: lines };
+};
+const calcShow = (x: Json) => `${x.SortOrder}. ${x.VariableName} = ${x.Calculation}${x.Round == null ? "" : ` (round ${x.Round} ${x.RoundingMethod})`}${x.Description ? ` [${String(x.Description).trim()}]` : ""}`;
+const fieldShow = (x: Json) => `${x.SortOrder}. ${x.Description ?? ""} | ${x.Title ?? ""} | ${x.Value ?? ""}`;
+/** An existing calculation row (by id or result name): expression, round, rounding, description, position. Not its result name: later rows and statement
+ *  fields refer to it by name. Every row is checked again in the new order. */
+function calcEdit(r: Reader, t: Target, a: Json, s: PlusSnap): Plan {
+  const e = String(a.edit).trim(), cur = s.calcs.find((c) => String(c.MeterTypePlusCalculationID) === e || ci(c.VariableName) === ci(e)), rates = s.vars.map((v) => v.Name);
+  if (!cur) throw new NotRun(`meter type ${t.id} has no calculation row '${e}' (rows: ${s.calcs.map((c) => `${c.MeterTypePlusCalculationID} ${c.VariableName}`).join(", ") || "none"}).`);
+  if (a.result !== undefined && ci(a.result) !== ci(cur.VariableName)) throw new NotRun(`renaming a result ('${cur.VariableName}' to '${String(a.result).trim()}') is not done here: later rows and statement fields refer to it by name. Add a row with the new name instead.`);
+  const round = a.round === undefined ? cur.Round : Number(a.round), how = a.rounding === undefined ? cur.RoundingMethod ?? (a.round !== undefined ? "Nearest" : null) : ["Nearest", "Down", "Up"].find((x) => ci(x) === ci(a.rounding));
+  if (a.round !== undefined && !(Number.isInteger(round) && round >= 0 && round <= 6)) throw new NotRun("round is the number of decimals to round to, 0 to 6.");
+  if (a.rounding !== undefined && (!how || round == null)) throw new NotRun("rounding is Nearest, Down or Up, and goes with round.");
+  const want = { ...cur, ...(a.expression !== undefined ? { Calculation: checkExpression(String(a.expression), rates, s.calcs.map((c) => c.VariableName)) } : {}), Round: round, RoundingMethod: how,
+    ...(a.description !== undefined ? { Description: text(a.description, "description", 100) } : {}), ...(a.order !== undefined ? { SortOrder: moveTo(s.calcs, a.order, cur, (y) => `calculation row ${y.MeterTypePlusCalculationID} ${y.VariableName}`) } : {}) };
+  if (JSON.stringify(want) === JSON.stringify(cur)) return { noop: `calculation row ${cur.MeterTypePlusCalculationID} is already ${calcShow(cur)}.`, changes: [] };
+  checkCalcs(s.calcs.map((x) => (x === cur ? want : x)), rates);
+  return { changes: [{ what: `calculation row ${cur.MeterTypePlusCalculationID} '${cur.VariableName}'`, old: calcShow(cur), new: calcShow(want), items: [sendable(want)], note: `${plusNow(s)}\n${POSTED0}\nEvery row was checked again in the new order.\n${EDIT_NOTE}`,
+    ...revertOf("calculation", String(cur.MeterTypePlusCalculationID), a, { expression: cur.Calculation, round: cur.Round, rounding: cur.RoundingMethod, description: cur.Description ?? "", order: cur.SortOrder }),
+    check: editCheck(r, t, s, "calcs", "MeterTypePlusCalculationID", want, calcShow) }] };
+}
+/** An existing dated rate (by id or date): its value, low-income value, description or date, only while no reading of the type is posted (billed history
+ *  must stay explainable). Sent as read, stamps and ConcurrencyID included (live: a rate without UpdateDate was refused, HTTP 500 "The update date is not set"). */
+async function rateEdit(r: Reader, t: Target, a: Json, s: PlusSnap, done: Json[], v: Json): Promise<Plan> {
+  if (done.length) throw new NotRun(`meter type ${t.id} has ${done.length} posted readings; a dated rate is not edited once readings are posted (the billed history must stay explainable). Add a new dated rate instead (part rate without edit).`);
+  const e = String(a.edit).trim(), cur = v.MeterTypePlusRates.find((x: Json) => String(x.MeterTypePlusRateID) === e || day(x.Date) === e), rid = cur?.MeterTypePlusRateID;
+  if (!cur) throw new NotRun(`'${v.Name}' has no rate '${e}' (its rates: ${v.MeterTypePlusRates.map((x: Json) => `${x.MeterTypePlusRateID} ${rateShow(x)}`).join("; ") || "none"}).`);
+  const KEYS = [...RATE_KEYS, ...RATE_STAMPS], raw = ((await r.get(`/MeterTypePlusRates/${rid}`, { fields: KEYS.join(",") })) ?? {}) as Json;
+  if (raw.MeterTypePlusRateID !== rid || raw.MeterTypePlusRateVariableID !== v.MeterTypePlusRateVariableID || RATE_STAMPS.some((k) => raw[k] == null)) throw new NotRun(`rate ${rid} could not be read with its stamps; nothing was proposed.`);
+  const date = a.date === undefined ? undefined : String(a.date).trim();
+  if (date !== undefined && !isDay(date)) throw new NotRun(`date '${date}' is not a date (YYYY-MM-DD).`);
+  if (date !== undefined && v.MeterTypePlusRates.some((x: Json) => x !== cur && day(x.Date) === date)) throw new NotRun(`'${v.Name}' already has another rate from ${date}.`);
+  const chg = { ...(date !== undefined ? { Date: `${date}T00:00:00` } : {}), ...(a.rate !== undefined ? { StandardRate: rateOf(a.rate, "rate") } : {}),
+    ...(a.low_income_rate !== undefined ? { LowIncomeRate: rateOf(a.low_income_rate, "low_income_rate") } : {}), ...(a.description !== undefined ? { Description: text(a.description, "description", 100) } : {}) };
+  const want = keep({ ...cur, ...chg }, RATE_KEYS);
+  if (JSON.stringify(want) === JSON.stringify(cur)) return { noop: `'${v.Name}''s rate ${rid} is already ${rateShow(cur)}.`, changes: [] };
+  const wantVar = { ...v, MeterTypePlusRates: v.MeterTypePlusRates.map((x: Json) => (x === cur ? want : x)).sort((x: Json, y: Json) => day(x.Date).localeCompare(day(y.Date))) };
+  const show = (x: Json) => { const y = x.MeterTypePlusRates.find((q: Json) => q.MeterTypePlusRateID === rid); return y ? rateShow(y) : "(rate not found)"; };
+  return { changes: [{ what: `rate ${rid} of '${v.Name}'`, old: rateShow(cur), new: rateShow(want), route: `/MeterTypePlusRateVariables/${v.MeterTypePlusRateVariableID}/MeterTypePlusRates`,
+    items: [sendable(Object.fromEntries(KEYS.map((k) => [k, k in chg ? (chg as Json)[k] : raw[k] ?? null])))], note: `${plusNow(s)}\n${POSTED0}\n${EDIT_NOTE}`,
+    ...revertOf("rate", String(rid), a, { date: day(cur.Date), rate: r5(q5(cur.StandardRate)), low_income_rate: cur.LowIncomeRate == null ? null : r5(q5(cur.LowIncomeRate)), description: cur.Description ?? "" }, { variable: v.Name }),
+    check: editCheck(r, t, s, "vars", "MeterTypePlusRateVariableID", wantVar, show) }] };
+}
+const PART_ACTIONS: Record<string, Action> = {
+  uom: plusPart("uom", { path: (c) => `/${c}`, collectionPost: true, async plan(r, t, a, s) {
+    const ut = await byName(r, "/UtilityTypes", "UtilityTypeID", a.utility_type, "utility type"), uom = await byName(r, "/UtilityUnitOfMeasures", "UtilityUnitOfMeasureID", a.uom, "unit of measure");
+    const links = ((await r.get("/UtilityTypeUnitOfMeasures", { pageSize: "1000" })) ?? []) as Json[], un = String(uom.Name ?? "").trim(), tn = String(ut.Name ?? "").trim();
+    if (!links.some((x) => x.UtilityTypeID === ut.UtilityTypeID && x.UtilityUnitOfMeasureID === uom.UtilityUnitOfMeasureID)) throw new NotRun(`unit '${un}' is not a unit of utility type '${tn}' in Rent Manager.`);
+    const read = async (): Promise<Json> => (await r.get(`/${t.coll}/${t.id}`, { fields: PLUS_READ })) ?? {}, snap = await read();
+    const odd = Object.keys(snap).filter((k) => !PLUS_READ.split(",").includes(k) || (snap[k] !== null && typeof snap[k] === "object"));
+    if (odd.length) throw new NotRun(`meter type ${t.id} has a field this server does not know (${odd.join(", ")}); not written`);
+    if (snap.MeterTypeID !== t.id || snap.IsMUPlus !== true || !String(snap.Name ?? "").trim()) throw new NotRun(`meter type ${t.id} does not read as an MU-Plus type with a name; nothing was proposed.`);
+    // DefaultUoM / BillingUoM / ReadingUoM hold UtilityUnitOfMeasureIDs (UtilityUnitOfMeasureConversions pairs them so: Gallons -> 100 Gallons is 0.01)
+    const cur = [snap.UtilityTypeID, snap.DefaultUoM, snap.BillingUoM], want = [ut.UtilityTypeID, uom.UtilityUnitOfMeasureID, uom.UtilityUnitOfMeasureID];
+    const showU = (x: unknown[]) => (x.every((y) => Number(y) > 0) ? `utility type ${x[0]}, meter unit ${x[1]}, billing unit ${x[2]}` : x.some((y) => Number(y) > 0) ? `partly set (${x.join(", ")})` : "(not set)");
+    if (JSON.stringify(cur) === JSON.stringify(want)) return { noop: `the units are already ${tn} / ${un}.`, changes: [] };
+    // the row is sent back whole: whether its rate variables, calculations and statement fields survive that is not proven, so only a type without them
+    const n = s.vars.length + s.calcs.length + s.fields.length;
+    if (n) throw new NotRun(`meter type ${t.id} already has ${s.vars.length} rate variables, ${s.calcs.length} calculation rows and ${s.fields.length} statement fields; its whole row is sent back to set the units, and whether those survive is not proven. Set the units in the program.`);
+    if (cur.some((y) => Number(y) > 0)) throw new NotRun(`meter type ${t.id} already has units set (${showU(cur)}); this tool only sets them on a type without them.`);
+    const row = Object.fromEntries(Object.entries({ ...snap, UtilityTypeID: want[0], DefaultUoM: want[1], BillingUoM: want[2] }).filter(([k, x]) => x !== null && PLUS_KEYS.includes(k)));
+    return { changes: [{ what: "utility type and units", old: showU(cur), new: `${showU(want)} (${tn}, ${un} read and billed)`, items: [row], note: POSTED0,
+      check: async () => {
+        const now = await read(), got = [now.UtilityTypeID, now.DefaultUoM, now.BillingUoM], s1 = await plusSnap(r, t.id);
+        const diff = [...new Set([...Object.keys(snap), ...Object.keys(now)])].filter((k) => !["UtilityTypeID", "DefaultUoM", "BillingUoM", "ConcurrencyID", ...SERVER_KEYS].includes(k) && JSON.stringify(now[k] ?? null) !== JSON.stringify(snap[k] ?? null));
+        const kids = s1.vars.length + s1.calcs.length + s1.fields.length, bad = [...(diff.length ? [`ALSO CHANGED: ${diff.join(", ")}`] : []), ...(kids ? [`${kids} child rows appeared`] : [])];
+        return { ok: JSON.stringify(got) === JSON.stringify(want) && !bad.length, seen: `${showU(got)}${bad.length ? `; ${bad.join("; ")}` : ""}` };
+      } }] };
+  } }),
+  // the type's Comments (e.g. where the rates are published): the whole row sent back as read with that one change, like uom; it may replace a comment
+  comment: plusPart("comment", { path: (c) => `/${c}`, collectionPost: true, async plan(r, t, a, s) {
+    const v = String(a.comment ?? "").trim().replace(/\r\n?/g, "\n");
+    if (v.length > 1000 || /[\x00-\x09\x0b-\x1f\x7f]/.test(v)) throw new NotRun(`the comment is not accepted: up to 1000 characters, line breaks allowed (it has ${v.length}).`);
+    const read = async (): Promise<Json> => (await r.get(`/${t.coll}/${t.id}`, { fields: PLUS_READ })) ?? {}, snap = await read(), norm = (x: unknown) => String(x ?? "").replace(/\r\n?/g, "\n").trim();
+    const odd = Object.keys(snap).filter((k) => !PLUS_READ.split(",").includes(k) || (snap[k] !== null && typeof snap[k] === "object"));
+    if (odd.length) throw new NotRun(`meter type ${t.id} has a field this server does not know (${odd.join(", ")}); not written`);
+    if (snap.MeterTypeID !== t.id || snap.IsMUPlus !== true || !String(snap.Name ?? "").trim()) throw new NotRun(`meter type ${t.id} does not read as an MU-Plus type with a name; nothing was proposed.`);
+    const old = norm(snap.Comments);
+    if (old === v) return { noop: `the comment is already '${old}'.`, changes: [] };
+    const row = Object.fromEntries(Object.entries({ ...snap, Comments: v }).filter(([k, x]) => x !== null && PLUS_KEYS.includes(k)));
+    const kids = s.vars.length + s.calcs.length + s.fields.length;
+    return { changes: [{ what: "comment", old, new: v, items: [row], revert: { id: t.id, part: "comment", comment: old },
+      note: kids ? `${plusNow(s)}\nWhether these rows survive the type's row being sent back is not proven: they are read again after the write and any change is an error.` : POSTED0,
+      check: async () => {
+        const now = await read(), s1 = await plusSnap(r, t.id), { bad, added } = plusDiff(s, s1);
+        const diff = [...new Set([...Object.keys(snap), ...Object.keys(now)])].filter((k) => !["Comments", "ConcurrencyID", ...SERVER_KEYS].includes(k) && JSON.stringify(now[k] ?? null) !== JSON.stringify(snap[k] ?? null));
+        const all = [...(diff.length ? [`ALSO CHANGED: ${diff.join(", ")}`] : []), ...bad, ...Object.entries(added).filter(([, x]) => x.length).map(([l, x]) => `${x.length} new ${l}`)];
+        return { ok: norm(now.Comments) === v && !all.length, seen: norm(now.Comments) + (all.length ? `; ${all.join("; ")}` : "") };
+      } }] };
+  } }),
+  rate_variable: plusPart("rate_variable", { path: (c, id) => `/${c}/${id}/MeterTypePlusRateVariables`, async plan(r, t, a, s) {
+    const name = String(a.variable ?? "").trim(), date = String(a.date ?? "").trim(), sr = rateOf(a.rate, "rate"), li = a.low_income_rate === undefined ? undefined : rateOf(a.low_income_rate, "low_income_rate"), desc = text(a.description, "description", 100);
+    if (!NAME.test(name) || ["c", "post"].includes(ci(name))) throw new NotRun(`variable name '${name}' is not accepted: a letter, then letters, digits or _ (up to 30), not C or Post.`);
+    if (!isDay(date)) throw new NotRun(`date '${date}' is not a date (YYYY-MM-DD).`);
+    const v = s.vars.find((x) => ci(x.Name) === ci(name));
+    const rate = { Date: `${date}T00:00:00`, StandardRate: sr, ...(li !== undefined ? { LowIncomeRate: li } : {}), ...(desc ? { Description: desc } : {}) }, want = `${name}: ${rateShow(rate)}`;
+    if (v && v.MeterTypePlusRates.length === 1 && rateShow(v.MeterTypePlusRates[0]) === rateShow({ ...rate, LowIncomeRate: li ?? null })) return { done: `rate variable '${v.Name}' is there (id ${v.MeterTypePlusRateVariableID}).`, changes: [] };
+    if (v) throw new NotRun(`meter type ${t.id} already has a rate variable '${v.Name}'; add a dated rate to it with part rate.`);
+    if (s.calcs.some((c) => ci(c.VariableName) === ci(name))) throw new NotRun(`'${name}' is already the result name of a calculation row.`);
+    return { changes: [{ what: `rate variable '${name}'`, old: null, new: want, items: [{ Name: name, MeterTypePlusRates: [rate] }], note: `${plusNow(s)}\n${POSTED0}\nA rate bills nothing until a calculation row uses it. This server does not edit or delete rate variables.`,
+      check: plusCheck(r, t, s, "vars", undefined, (x) => x.Name === name && x.MeterTypePlusRates.length === 1 && rateShow(x.MeterTypePlusRates[0]) === rateShow({ ...rate, LowIncomeRate: li ?? null }),
+        (x) => `${x.Name}: ${x.MeterTypePlusRates.map(rateShow).join("; ")}`, "MeterTypePlusRateVariableID") }] };
+  } }),
+  // the one new rate row goes to /MeterTypePlusRateVariables/{variable}/MeterTypePlusRates (live 2026-12-11: the variable posted with its rates as read
+  // plus the new one was refused, HTTP 500 "The update date is not set"); the variable is one plusSnap read on this (listed) meter type
+  rate: plusPart("rate", { path: (c, id) => `/${c}/${id}/MeterTypePlusRateVariables`, route: /^\/MeterTypePlusRateVariables\/\d+\/MeterTypePlusRates$/, async plan(r, t, a, s, done) {
+    const w = String(a.variable ?? "").trim(), v = s.vars.find((x) => ci(x.Name) === ci(w) || String(x.MeterTypePlusRateVariableID) === w);
+    if (!v) throw new NotRun(`meter type ${t.id} has no rate variable '${w}' (it has: ${s.vars.map((x) => x.Name).join(", ") || "none"}); a new one is added with part rate_variable.`);
+    if (a.edit !== undefined) return rateEdit(r, t, a, s, done, v);
+    const date = String(a.date ?? "").trim(), sr = rateOf(a.rate, "rate"), li = a.low_income_rate === undefined ? undefined : rateOf(a.low_income_rate, "low_income_rate"), desc = text(a.description, "description", 100);
+    if (!isDay(date)) throw new NotRun(`date '${date}' is not a date (YYYY-MM-DD).`);
+    const rate = { Date: `${date}T00:00:00`, StandardRate: sr, ...(li !== undefined ? { LowIncomeRate: li } : {}), ...(desc ? { Description: desc } : {}) };
+    const at = v.MeterTypePlusRates.find((x: Json) => day(x.Date) === date), last = day(v.MeterTypePlusRates.at(-1)?.Date), lastPosted = done.map((x) => day(x.CurrentReadingDate)).sort().at(-1);
+    if (at && rateShow(at) === rateShow({ ...rate, LowIncomeRate: li ?? null })) return { done: `'${v.Name}' already has ${rateShow(at)} (id ${at.MeterTypePlusRateID}).`, changes: [] };
+    if (at) throw new NotRun(`'${v.Name}' already has a rate from ${date} (${rateShow(at)}); add the change as a new last row (best practice), or correct that row with edit: ${at.MeterTypePlusRateID} while no reading is posted.`);
+    if (last && date < last) throw new NotRun(`'${v.Name}''s latest rate is from ${last}; a date before it is refused (history is not inserted into).`);
+    if (lastPosted && date <= lastPosted) throw new NotRun(`meter type ${t.id} has readings posted up to ${lastPosted}; a rate from ${date} would fall in a billed period.`);
+    const vid = v.MeterTypePlusRateVariableID;
+    return { changes: [{ what: `rate of '${v.Name}' from ${date}`, old: null, new: rateShow(rate), route: `/MeterTypePlusRateVariables/${vid}/MeterTypePlusRates`, items: [{ MeterTypePlusRateVariableID: vid, ...rate }],
+      note: `${plusNow(s)}\n${done.length ? `Posted readings of this meter type: ${done.length}, the last up to ${lastPosted}.` : POSTED0}\nOnly the new rate row is sent; its ${v.MeterTypePlusRates.length} dated rates are not sent, edited or deleted.`,
+      check: plusCheck(r, t, s, "vars", vid, (x) => x.MeterTypePlusRates.length === v.MeterTypePlusRates.length + 1 && x.MeterTypePlusRates.some((y: Json) => rateShow(y) === rateShow({ ...rate, LowIncomeRate: li ?? null })),
+        (x) => `${x.Name}: ${x.MeterTypePlusRates.map(rateShow).join("; ")}`, "MeterTypePlusRateVariableID") }] };
+  } }),
+  calculation: plusPart("calculation", { steps: true, path: (c, id) => `/${c}/${id}/MeterTypePlusCalculations`, async plan(r, t, a, s) {
+    if (a.edit !== undefined) return calcEdit(r, t, a, s);
+    const name = String(a.result ?? "").trim(), post = s.calcs.find((c) => ci(c.VariableName) === "post");
+    if (!NAME.test(name) || ci(name) === "c") throw new NotRun(`result name '${name}' is not accepted: a letter, then letters, digits or _ (up to 20), not C.`);
+    // live 2026-12-11: a 22-character result name was saved cut to 20 (the model gives no length; 20 is what Rent Manager kept)
+    if (name.length > 20) throw new NotRun(`result name '${name}' has ${name.length} characters; Rent Manager keeps at most 20 (it cuts the rest, and rows that use the full name would then not match). Use a shorter name, e.g. '${name.slice(0, 20)}'.`);
+    const rv = s.vars.find((v) => ci(v.Name) === ci(name));   // Rent Manager's own rule is not known: a clash ignoring case is refused
+    if (rv) throw new NotRun(`result name '${name}' is a case-insensitive clash with rate variable '${rv.Name}'; choose a different result name (e.g. '${name}Charge').`);
+    if (s.calcs.some((c) => ci(c.VariableName) === ci(name))) throw new NotRun(`'${name}' is already a result name on this meter type; choose a different one.`);
+    const expr = checkExpression(String(a.expression ?? ""), s.vars.map((v) => v.Name), s.calcs.map((c) => c.VariableName)), { o: order, up } = slot(s.calcs, a.order, post), desc = text(a.description, "description", 100);
+    if (post && order > post.SortOrder) throw new NotRun(`Post is the last row (${post.SortOrder}); a new row goes at ${post.SortOrder} or before (Post then moves up).`);
+    const round = a.round === undefined ? undefined : Number(a.round), how = a.rounding === undefined ? (round === undefined ? undefined : "Nearest") : ["Nearest", "Down", "Up"].find((x) => ci(x) === ci(a.rounding));
+    if (round !== undefined && !(Number.isInteger(round) && round >= 0 && round <= 6)) throw new NotRun("round is the number of decimals to round to, 0 to 6.");
+    if (how === undefined && a.rounding !== undefined || (how && round === undefined)) throw new NotRun("rounding is Nearest, Down or Up, and goes with round.");
+    const item = { VariableName: ci(name) === "post" ? "Post" : name, Calculation: expr, SortOrder: order, ...(round !== undefined ? { Round: round, RoundingMethod: how } : {}), ...(desc ? { Description: desc } : {}) };
+    checkCalcs([...s.calcs.map((x) => (up.includes(x) ? { ...x, SortOrder: x.SortOrder + 1 } : x)), item], s.vars.map((v) => v.Name));
+    const moved = up.length ? `\nFirst ${up.length === 1 ? "this row moves" : "these rows move"} up by one (each its own step, highest first): ${up.map((x) => x.VariableName).join(", ")}.` : "";
+    return { changes: [...shiftSteps(r, t, s, "calcs", "MeterTypePlusCalculationID", up, calcShow, "calculation row"), { what: `calculation row ${order}`, old: null, new: calcShow(item), items: [item],
+      note: `${plusNow(s)}\n${POSTED0}${moved}\n${item.VariableName === "Post" ? "Post is the amount posted to the tenant; it is the last row." : post ? "" : "Nothing is billed until a last row named Post exists."} This server does not delete calculation rows.`,
+      check: plusCheck(r, t, s, "calcs", undefined, (x) => calcShow(x) === calcShow({ ...item, Round: item.Round ?? null }) && ci(x.VariableName) === ci(item.VariableName), calcShow, "MeterTypePlusCalculationID") }] };
+  } }),
+  // live 2026-12-11: Rent Manager renumbers statement lines itself when one is added (or moved) to a taken position, so only that one line is sent
+  statement_field: plusPart("statement_field", { path: (c, id) => `/${c}/${id}/MeterTypePlusStatementFields`, async plan(r, t, a, s) {
+    // Value: the result shown on the right (a guess from the help's three columns: Left = Description, Centered = Title, Right = Value)
+    const valueOf = (x: unknown) => { const v = String(x ?? "").trim(), hit = s.calcs.find((c) => ci(c.VariableName) === ci(v)) ?? (ci(v) === "c" ? { VariableName: "C" } : undefined);
+      if (!hit) throw new NotRun(`value '${v}' is not C or a calculation result of this meter type (results: ${s.calcs.map((c) => c.VariableName).join(", ") || "none"}).`);
+      return String(hit.VariableName); };
+    // live 2026-12-11: a title equal to a rate variable's name ignoring case was refused, HTTP 500 "Unspecified Error"
+    const titleOf = (x: unknown) => { const v = text(x, "title", 100), rv = s.vars.find((y) => ci(y.Name) === ci(v));
+      if (rv) throw new NotRun(`title '${v}' is rate variable '${rv.Name}''s name (ignoring case), which Rent Manager refuses with an unhelpful error; use a different title, e.g. with a category prefix ('<category> - ${v}').`);
+      return v; };
+    const tie = s.fields.find((f, i) => i > 0 && f.SortOrder === s.fields[i - 1].SortOrder);
+    if (tie) throw new NotRun(`two statement lines of meter type ${t.id} share position ${tie.SortOrder}; the order after a change could not be checked. Fix the order in the program (Services > Meter Types > Statements) first.`);
+    const moves = (o: number) => s.fields.some((f) => f.SortOrder === o) ? `\nOnly this line is sent; the line at ${o} and the ones after it are renumbered by Rent Manager itself (seen live).${s.fields.some((f, i) => f.SortOrder !== i + 1) ? " The lines are not numbered 1 to n now; Rent Manager's renumbering may then put two lines on one number (seen live): the read-back checks the order." : ""}` : "";
+    if (a.edit !== undefined) {
+      const e = String(a.edit).trim(), hit = s.fields.filter((f) => String(f.MeterTypePlusStatementFieldID) === e || ci(f.Title) === ci(e)), cur = hit[0];
+      if (hit.length !== 1) throw new NotRun(`${hit.length ? "several" : "no"} statement fields '${e}' (there are: ${s.fields.map((f) => `${f.MeterTypePlusStatementFieldID} ${f.Title ?? ""}`).join(", ") || "none"}); give its id.`);
+      const want = { ...cur, ...(a.title !== undefined ? { Title: titleOf(a.title) } : {}), ...(a.description !== undefined ? { Description: text(a.description, "description", 100) } : {}),
+        ...(a.value !== undefined ? { Value: valueOf(a.value) } : {}), ...(a.order !== undefined ? { SortOrder: orderOf(a.order) } : {}) };
+      if (JSON.stringify(want) === JSON.stringify(cur)) return { noop: `statement field ${cur.MeterTypePlusStatementFieldID} is already ${fieldShow(cur)}.`, changes: [] };
+      return { changes: [{ what: `statement field ${cur.MeterTypePlusStatementFieldID}`, old: fieldShow(cur), new: fieldShow(want), items: [sendable(want)], note: `${plusNow(s)}\n${POSTED0}\n${EDIT_NOTE}${want.SortOrder !== cur.SortOrder ? moves(Number(want.SortOrder)) : ""}`,
+        // a move is not undone: Rent Manager renumbers the others, so the old number may no longer put it back where it was
+        ...(a.order === undefined ? revertOf("statement_field", String(cur.MeterTypePlusStatementFieldID), a, { title: cur.Title ?? "", description: cur.Description ?? "", value: cur.Value }) : {}),
+        check: fieldCheck(r, t, s, want) }] };
+    }
+    const o = orderOf(a.order !== undefined ? a.order : lastOrder(s.fields) + 1), item = { Description: text(a.description, "description", 100), Title: titleOf(a.title), Value: valueOf(a.value), SortOrder: o };
+    return { changes: [{ what: `statement field ${o}`, old: null, new: fieldShow(item), items: [item],
+      note: `${plusNow(s)}\n${POSTED0}${moves(o)}\nIt shows on tenant statements printed with "Show calculation details (MU-Plus)". This server does not delete statement fields.`,
+      check: fieldCheck(r, t, s, item) }] };
+  } }),
+};
+const SET_METER_TYPE_TOOL = { name: "set_meter_type", title: "Set up an MU-Plus meter type (asks the user to confirm)",
+  description: "Rent Manager WRITE: add or edit ONE part of an MU-Plus meter type listed in this server's RM_WRITE_METER_TYPES (see meter_types). part uom: utility_type and uom (name or id; read and billed in the same unit), only on a type with no rows yet. part rate_variable: a new variable (variable name, date, rate, optional low_income_rate, description) with its first dated rate (not renamed). part rate: a new dated rate on an existing variable, dated after its latest rate; with edit (the rate's id or date) its rate, low_income_rate, description or date change, only while no reading of the type is posted. part calculation: a new row: result name (up to 20 characters) and expression (numbers, C, + - * / ( ), Rate('name') or RateBlend('name') of a rate variable, earlier results); the final row's result is Post; a new row goes before Post by default, or at order (rows from there move up by one, each shown in the form); optional round (0-6) and rounding (Nearest, Down, Up). With edit (row id or result name): its expression, round, rounding, description or order (a free position) change; the result name does not; every row is checked again in the new order. part statement_field: a new line on tenant statements: value (a result), title, description, optional order (default: after the last line); with edit (id or title): title, description, value or order. Only that one line is sent: Rent Manager renumbers the other lines itself when the position is taken, and the read-back checks their order. A title may not equal a rate variable's name. part comment: the type's comment (e.g. where the rates are published; replaces it, up to 1000 characters). undo_last_write puts back a comment or a single edited row. Rates take up to 5 decimals. Nothing is deleted; once the type has posted readings only part rate (new rows) and comment are allowed. The user is shown the type's current setup and every row written in a form and must confirm; nothing is written without that.",
+  inputSchema: { type: "object", properties: { id: { type: "integer", description: "MeterTypeID (an MU-Plus type)" }, part: { type: "string", enum: Object.keys(PARTS) },
+    utility_type: { type: "string", description: "uom: utility type name or id (e.g. Electric)" }, uom: { type: "string", description: "uom: unit of measure name or id (e.g. Kilo-Watt Hour (kWh))" },
+    variable: { type: "string", description: "rate_variable: the new name; rate: the variable's name or id" }, date: { type: "string", description: "rate_variable, rate: the start date, YYYY-MM-DD" },
+    rate: { type: ["number", "string"], description: "rate_variable, rate: the standard value, up to 5 decimals" }, low_income_rate: { type: ["number", "string"], description: "optional: the low income value" },
+    edit: { type: ["string", "integer"], description: "calculation (row id or result name), statement_field (id or title), rate (rate id or its date): change that existing row instead of adding one" },
+    result: { type: "string", description: "calculation: the result name (the last row: Post)" }, expression: { type: "string", description: "calculation: e.g. C * RateBlend('energy')" },
+    order: { type: "integer", description: "calculation, statement_field: the row's position (default: the end, before Post); with edit: the position to move to (a calculation: a free one)" }, round: { type: "integer", description: "calculation: decimals to round to, 0-6 (optional)" },
+    rounding: { type: "string", enum: ["Nearest", "Down", "Up"] }, comment: { type: "string", description: "comment: the new comment, up to 1000 characters, line breaks allowed; '' clears" }, value: { type: "string", description: "statement_field: the result shown" }, title: { type: "string" }, description: { type: "string", description: "optional, one line, up to 100 characters" } },
+    required: ["id", "part"], additionalProperties: false },
+  annotations: { title: "Set up an MU-Plus meter type", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true } };
+
+// ---- posting utility readings (money, unproven): ONE call of the workflow endpoint POST /Utilities/PostUtilities (body: PostUtilityModel, read
+// live from the API's ModelInformation), never retried. The utility must be in RM_WRITE_UTILITIES and the property in RM_WRITE_PROPERTIES.
+// A rollback exists in the API (Postings/RollbackPosting): never called, never offered.
+const POST_ARGS = ["kind", "id", "utility", "units", "memo"];   // kind and id (= property) are added by writeCall
+const TOTALS = new WeakMap<Change, string>();   // the expected total the person types again
+const H_FIELDS = "UtilityMeterReadingHistoryID,UtilityID,PropertyID,UnitID,ChargeID,ChargeAmount,PostingID,AccountID,PostDate";
+const postUtilityReadings: Action = {
+  unproven: true, money: true, single: true, name: "post_utility_readings", kinds: { property: "Properties" }, parentKey: "PropertyID",
+  path: () => "/Utilities/PostUtilities", route: /^\/Utilities\/PostUtilities$/,
+  retype: (ch) => TOTALS.get(ch) ?? "(no total)",   // never null: a posting always asks for its total ("(no total)" can never be typed)
+  noUndo: () => "This server cannot roll a posting back; that is done in Rent Manager.",
+  tool: { title: "Post utility readings (asks the user to confirm and type the total again)",
+    description: "Rent Manager WRITE (money): post the entered meter readings of ONE utility (listed in this server's RM_WRITE_UTILITIES) at ONE property (listed in RM_WRITE_PROPERTIES) as charges to the units' current tenants, in one posting dated today. units: the UnitIDs to post (default: every unit of that property with a current reading newer than its previous one for the utility; at most 25). memo: optional text sent with the posting (where Rent Manager shows it is not known; not in the charge's comment). Before anything is sent the server reads every meter, the units' tenants and the meter type, and computes each unit's charge exactly; a unit that is pending, in approval, not a standard reading, vacant, had a lease change in the reading period, or whose meter type cannot be previewed exactly, is refused. The user is shown one line per unit (tenant, previous -> current, consumption, expected charge) and the total, must confirm AND type the total again. Invoices are not created and zero charges are not posted. It is sent once and never retried; afterwards the posting, each tenant's new charge and balance and the meters are read back and any difference from the preview is reported. This server cannot roll a posting back; that is done in Rent Manager.",
+    inputSchema: { type: "object", properties: { property: { type: "integer", description: "PropertyID" }, utility: { type: "integer", description: "UtilityID (query Utilities)" },
+      units: { type: "array", items: { type: "integer" }, minItems: 1, maxItems: 25, description: "optional: the UnitIDs to post (default: every unit with a new reading)" },
+      memo: { type: "string", description: "optional, one line, up to 60 characters: sent with the posting (where Rent Manager shows it is not known; not in the charge's comment)" } }, required: ["property", "utility"], additionalProperties: false },
+    annotations: { title: "Post utility readings", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } },
+  async plan(r, t, a) {
+    const extra = Object.keys(a).filter((k) => !POST_ARGS.includes(k));
+    if (extra.length) throw new NotRun(`post_utility_readings takes only property, utility, units and memo (not ${extra.join(", ")}); the user confirms and types the total in a form.`);
+    const uid = Number(a.utility), listed = String(r.setting("RM_WRITE_UTILITIES") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+    if (!Number.isInteger(uid) || uid < 1) throw new NotRun("utility is a UtilityID (a whole number).");
+    if (!listed.length) throw new NotRun("set RM_WRITE_UTILITIES in .env to the utility ids this test may post (empty: every posting is refused).");
+    if (!listed.includes(String(uid))) throw new NotRun(`utility ${uid} is not in RM_WRITE_UTILITIES (${listed.join(", ")}); this test may post only those.`);
+    const want = a.units;
+    if (want !== undefined && !(Array.isArray(want) && want.length >= 1 && want.length <= 25 && want.every((x) => Number.isInteger(x) && x > 0) && new Set(want).size === want.length))
+      throw new NotRun("units is a list of 1 to 25 different UnitIDs.");
+    const memo = a.memo === undefined ? "" : String(a.memo).trim();
+    if (memo.length > 60 || /[\x00-\x1f\x7f]/.test(memo)) throw new NotRun(`memo is not accepted: one line, up to 60 characters (it has ${memo.length}).`);
+    const today = localTime(r.now()).slice(0, 10), p = t.propertyId;
+    const ut = (await r.get(`/Utilities/${uid}`, { fields: "UtilityID,Name,ReadingSourceUtilityID,UtilityProperties", embeds: "UtilityProperties" })) as Json | null;
+    if (!ut || ut.UtilityID !== uid) throw new NotRun(`No utility ${uid} (or this login cannot see it).`);
+    const un = String(ut.Name ?? "").trim();
+    if (!(Array.isArray(ut.UtilityProperties) ? ut.UtilityProperties : []).some((x: Json) => x?.PropertyID === p)) throw new NotRun(`utility '${un}' (${uid}) is not linked to property ${p}.`);
+    // the help: a utility read through a source utility is posted only with that one ("Sewer can be posted only by posting Water")
+    if (Number(ut.ReadingSourceUtilityID) > 0) throw new NotRun(`utility '${un}' takes its readings from utility ${ut.ReadingSourceUtilityID} and is posted only with it; not supported here.`);
+    const dep = (((await r.get("/Utilities", { fields: "UtilityID,ReadingSourceUtilityID", pageSize: "1000" })) ?? []) as Json[]).filter((x) => x.ReadingSourceUtilityID === uid);
+    if (dep.length) throw new NotRun(`utility ${dep.map((x) => x.UtilityID).join(", ")} takes its readings from '${un}' and would be posted with it; not supported here.`);
+    // every meter of this utility at the property (also the ones not posted: a posting that reaches them is seen after)
+    const meters = async () => (((await r.get("/UtilityMeterReadings", { filters: `PropertyID,eq,${p}`, fields: METER_READ, pageSize: "1000" })) ?? []) as Json[]).filter((x) => x.PropertyID === p && x.UtilityID === uid);
+    const m0 = await meters();
+    if (m0.length >= 1000) throw new NotRun(`property ${p} has too many meters to check; nothing was proposed.`);
+    const fresh = (x: Json) => x.CurrentReading != null && !!x.CurrentReadingDate && day(x.CurrentReadingDate) > day(x.PreviousReadingDate);
+    const scope: number[] = want ?? [...new Set(m0.filter(fresh).map((x) => x.UnitID as number))].sort((x, y) => x - y);
+    if (!scope.length) throw new NotRun(`nothing to post: no meter of utility '${un}' on property ${p} has a current reading newer than its previous one (enter readings with set_meter_reading first).`);
+    if (scope.length > 25) throw new NotRun(`${scope.length} units have readings to post; at most 25 in one posting: give units.`);
+    const rows = scope.map((u) => {
+      const x = m0.filter((y) => y.UnitID === u);
+      if (!x.length) throw new NotRun(`unit ${u} has no meter for utility '${un}' on property ${p}.`);
+      if (x.length > 1) throw new NotRun(`unit ${u} has ${x.length} meters for utility '${un}'; posting it is not supported here (a meter swap?). Post it in the program.`);
+      if (!fresh(x[0])) throw new NotRun(`unit ${u}'s meter ${x[0].UtilityMeterReadingID} has no current reading newer than its previous one (${readingOf(x[0].PreviousReading, x[0].PreviousReadingDate)}).`);
+      const why = meterWhy(x[0]);
+      if (why) throw new NotRun(`unit ${u}'s meter ${x[0].UtilityMeterReadingID} is ${why}; only plain readings are posted here. Post it in the program.`);
+      return x[0];
+    });
+    const left = [...new Set(m0.filter((x) => fresh(x) && !scope.includes(x.UnitID)).map((x) => x.UnitID))];
+    // who is charged: the one current lease of the unit, in place for the whole reading period (otherwise who Rent Manager charges is not known)
+    const leases = (((await r.get("/Leases", { filters: `UnitID,in,(${scope.join(",")})`, fields: "LeaseID,TenantID,UnitID,PropertyID,MoveInDate,MoveOutDate", pageSize: "1000" })) ?? []) as Json[]).filter((l) => scope.includes(l.UnitID));
+    const after = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) + 864e5).toISOString().slice(0, 10);
+    const units = rows.map((x) => {
+      const u = x.UnitID as number, pd = day(x.PreviousReadingDate), cd = day(x.CurrentReadingDate), mine = leases.filter((l) => l.UnitID === u);
+      const cur = mine.filter((l) => day(l.MoveInDate) <= today && (!l.MoveOutDate || day(l.MoveOutDate) >= today));
+      if (!cur.length) throw new NotRun(`unit ${u} has no current tenant; what Rent Manager does with a vacant unit's reading is not known, so it is not posted here. Leave it out with units.`);
+      if (cur.length > 1) throw new NotRun(`unit ${u} has ${cur.length} current leases (tenants ${cur.map((l) => l.TenantID).join(", ")}); who is charged is not known. Post it in the program.`);
+      if (day(cur[0].MoveInDate) > after(pd) || mine.some((l) => l !== cur[0] && (!l.MoveOutDate || day(l.MoveOutDate) > pd)))
+        throw new NotRun(`unit ${u}: a lease began or ended during the reading period (${after(pd)} to ${cd}); which tenant Rent Manager charges then is not known. Post it in the program.`);
+      return { u, x, pd, cd, tid: cur[0].TenantID as number };
+    });
+    const twice = units.find((y, i) => units.findIndex((z) => z.tid === y.tid) !== i);
+    if (twice) throw new NotRun(`tenant ${twice.tid} is the current tenant of more than one unit in this posting; that is not supported here (give units to post them one at a time).`);
+    const names = new Map((((await r.get("/Tenants", { filters: `TenantID,in,(${units.map((y) => y.tid).join(",")})`, fields: "TenantID,Name", pageSize: "1000" })) ?? []) as Json[]).map((y) => [y.TenantID, String(y.Name ?? "").trim()]));
+    // each unit's charge, computed exactly from its meter type; a type that cannot be computed exactly is refused, never guessed
+    const types = new Map<number, Promise<{ rows: Json[]; vars: Var[]; uom: number }>>();
+    const typeOf = (id: number) => { if (!types.has(id)) types.set(id, (async () => {
+      const mt = (await r.get(`/MeterTypesPlus/${id}`, { fields: "MeterTypeID,IsMUPlus,DateRangeOptions,MinimumCharge,IsPerDay,DefaultUoM,BillingUoM" })) as Json | null;
+      if (!mt || mt.MeterTypeID !== id || mt.IsMUPlus !== true) throw new NotEvaluable(`meter type ${id} is not an MU-Plus type (a standard type is not previewed)`);
+      if (mt.DateRangeOptions !== "DayAfterPreviousReadThroughCurrentRead") throw new NotEvaluable(`meter type ${id}'s date range is ${mt.DateRangeOptions}`);
+      if (Number(mt.MinimumCharge ?? 0) !== 0 || mt.IsPerDay !== false) throw new NotEvaluable(`meter type ${id} has a minimum charge or is per day`);
+      if (mt.DefaultUoM !== mt.BillingUoM) throw new NotEvaluable(`meter type ${id} reads and bills in different units`);
+      const s = await plusSnap(r, id);
+      return { rows: s.calcs, uom: Number(mt.DefaultUoM), vars: s.vars.map((v) => ({ name: String(v.Name), rates: v.MeterTypePlusRates.map((y: Json) => ({ date: day(y.Date), rate: y.StandardRate })) })) };
+    })()); return types.get(id)!; };
+    const plan = await Promise.all(units.map(async (y) => {
+      try {
+        if (y.x.UseDefaultMeterType !== false) throw new NotEvaluable("the meter uses the property's default meter type, which cannot be read through the API");
+        if (y.x.IsLowIncome !== false) throw new NotEvaluable("the meter is low income (or that cannot be read)");
+        const mt = await typeOf(Number(y.x.MeterTypeID));
+        if (Number(y.x.ReadingUoM) > 0 && Number(y.x.ReadingUoM) !== mt.uom) throw new NotEvaluable("the meter reads in another unit than its type");
+        const c = dec(y.x.CurrentReading), pv = dec(y.x.PreviousReading), C = { n: c.n * pv.d - pv.n * c.d, d: c.d * pv.d };
+        return { ...y, amt: evaluate(mt.rows, mt.vars, C, y.pd, y.cd), use: r4(q4(y.x.CurrentReading) - q4(y.x.PreviousReading)) };
+      } catch (e) {
+        if (e instanceof NotEvaluable) throw new NotRun(`unit ${y.u}: Rent Manager computes the amount, and this server cannot preview it exactly (${e.message}), so it does not post it. Post it in the program.`);
+        throw e;
+      }
+    }));
+    const bad = plan.find((y) => y.amt <= 0);
+    if (bad) throw new NotRun(`unit ${bad.u}: the expected charge is ${fromCents(bad.amt)}; zero and negative charges are not posted here. Leave it out with units.`);
+    const total = plan.reduce((sm, y) => sm + y.amt, 0), max = cents(r.setting("RM_WRITE_MAX_TOTAL") ?? "1000");
+    if (max === null) throw new NotRun("RM_WRITE_MAX_TOTAL in .env is not an amount (e.g. 1000).");
+    if (total > max) throw new NotRun(`the expected total ${fromCents(total)} is above this test's limit of ${fromCents(max)} for one posting (RM_WRITE_MAX_TOTAL). Nothing was proposed.`);
+    // the posting is recognised by the readings it posts (not the memo): the same readings are never proposed again once sent
+    const m = hash(["PostUtilities", p, uid, plan.map((y) => [y.x.UtilityMeterReadingID, q4(y.x.CurrentReading), y.cd])], 12);
+    const body = { PropertyIDs: [p], UtilityIDs: [uid], UnitIDs: scope, PostDate: `${today}T00:00:00`, UseCurrentReadingDate: false, PostZeroCharge: false, CreateInvoice: false, PostMoveOutReadingsOnly: false,
+      Memo: `${memo ? memo + " " : ""}[MCP test ${m}]` };
+    // the snapshot the read-back compares with: history of this utility (every property), each tenant's charges dated today and balance
+    const hist = async () => { const x = (((await r.get("/UtilityMeterReadingHistory", { filters: `UtilityID,eq,${uid}`, fields: H_FIELDS, pageSize: "1000" })) ?? []) as Json[]).filter((y) => y.UtilityID === uid);
+      if (x.length >= 1000) throw new NotRun(`utility ${uid} has too many posted readings to check; nothing was written.`); return x; };
+    const other = async () => ((await r.get("/UtilityReadingsHistories", { filters: `UtilityID,eq,${uid}`, fields: "UtilityReadingsHistoryID,UtilityID,AccountID,ChargeID,ChargeAmount,PostingID", pageSize: "1000" }).catch(() => null)) ?? null) as Json[] | null;
+    const todays = async (tid: number) => (((await r.get(`/Tenants/${tid}/Charges`, { filters: `TransactionDate,ge,${today}`, fields: "ChargeID,Amount,TransactionDate,UnitID,ChargeTypeID,Comment", pageSize: "1000" })) ?? []) as Json[]).filter((y) => day(y.TransactionDate) === today);
+    const balance = async (tid: number) => cents(String(await r.get(`/Tenants/${tid}/Balance`)), true);
+    const h0 = new Set((await hist()).map((y) => y.UtilityMeterReadingHistoryID)), o0 = await other();
+    const before = new Map(await Promise.all(plan.map(async (y) => [y.tid, { ids: new Set((await todays(y.tid)).map((z) => z.ChargeID)), bal: await balance(y.tid) }] as const)));
+    if ([...before.values()].some((b) => b.bal === null)) throw new NotRun("a tenant's balance cannot be read, so the posting could not be checked after; nothing was proposed.");
+    const line = (y: (typeof plan)[0]) => `unit ${y.u} ${JSON.stringify(names.get(y.tid) ?? "")} (tenant ${y.tid}): ${readingOf(y.x.PreviousReading, y.pd)} -> ${readingOf(y.x.CurrentReading, y.cd)}, consumption ${y.use}, expected charge ${fromCents(y.amt)}`;
+    const ch: Change = { what: `posting of utility '${un}' (${uid})`, old: null, marker: m, route: "/Utilities/PostUtilities", items: [body],
+      new: [`${plan.length} charge${plan.length === 1 ? "" : "s"} dated ${today}, expected total ${fromCents(total)}:`, ...plan.map(line)].join("\n"),
+      note: [`Posted with: post date today (${today}), invoices NOT created, zero charges NOT posted, the reading date NOT used as the post date, not move-out readings only.`,
+        `Memo sent with the posting: '${body.Memo}' (where Rent Manager shows it is not known; not in the charge's comment).`,
+        ...(left.length ? [`Units with a new reading that are left out: ${left.join(", ")} (they are not posted; the read-back reports any other unit posted).`] : []),
+        "This server cannot roll a posting back; that is done in Rent Manager."].join("\n"),
+      check: async (_r, status, text) => {
+        let pid: number | undefined, um = "";
+        try { const j = JSON.parse(text ?? ""), x = Array.isArray(j) ? j[0] : j; if (Number.isInteger(x?.PostingID) && x.PostingID > 0) pid = x.PostingID; um = String(x?.UserMessage ?? ""); } catch { /* no answer, or not JSON */ }
+        const h1 = (await hist()).filter((y) => !h0.has(y.UtilityMeterReadingHistoryID)), bad: string[] = [], diff: string[] = [], done: string[] = [];
+        pid ??= h1.find((y) => Number(y.PostingID) > 0)?.PostingID;
+        if (!h1.length) {
+          // no posted reading read: "nothing posted" only when the meters, charges and balances say the same (history may be unreadable for this login)
+          const m1 = await meters(), signs: string[] = [];
+          for (const y of plan) {
+            const mm = m1.find((z) => z.UtilityMeterReadingID === y.x.UtilityMeterReadingID), b = before.get(y.tid)!;
+            if (!mm || readingOf(mm.PreviousReading, mm.PreviousReadingDate) !== readingOf(y.x.PreviousReading, y.pd)) signs.push(`meter ${y.x.UtilityMeterReadingID}'s previous reading is now ${mm ? readingOf(mm.PreviousReading, mm.PreviousReadingDate) || "(none)" : "(meter not found)"}`);
+            const added = (await todays(y.tid)).filter((z) => !b.ids.has(z.ChargeID));
+            if (added.length) signs.push(`tenant ${y.tid} has new charges today (${added.map((z) => `${z.ChargeID}: ${amountText(z.Amount)}`).join(", ")})`);
+            if (await balance(y.tid) !== b.bal) signs.push(`tenant ${y.tid}'s balance changed`);
+          }
+          if (!signs.length && pid === undefined) return { ok: false, seen: "nothing posted (no posted reading, meter, charge or balance changed)", nothing: true };
+          return { ok: false, seen: `no posted reading could be read, but ${pid !== undefined ? `Rent Manager answered posting ${pid}` : "something changed"}${signs.length ? `: ${signs.join("; ")}` : ""}`, ref: pid,
+            say: `POSTED (probably), BUT the posted readings could not be read: ${pid !== undefined ? `posting ${pid}; ` : ""}${signs.join("; ") || "nothing else changed that this server reads"}. Do NOT post again; check it in Rent Manager.` };
+        }
+        const outside = h1.filter((y) => y.PropertyID !== p || !scope.includes(y.UnitID));
+        if (outside.length) bad.push(`ALSO POSTED: ${outside.map((y) => `unit ${y.UnitID} (property ${y.PropertyID})`).join(", ")}`);
+        if (h1.some((y) => y.PostingID !== pid)) bad.push(`posted readings of other postings: ${[...new Set(h1.map((y) => y.PostingID))].join(", ")}`);
+        const m1 = await meters();
+        for (const y of plan) {
+          const hs = h1.filter((z) => z.UnitID === y.u && z.PropertyID === p);
+          if (hs.length !== 1) { bad.push(`unit ${y.u}: ${hs.length} new posted readings`); if (!hs.length) continue; }
+          const h = hs[0], got = cents(String(h.ChargeAmount), true), tid = Number(h.AccountID) > 0 ? h.AccountID : y.tid;
+          if (!(Number(h.ChargeID) > 0)) bad.push(`unit ${y.u}: the posted reading names no charge`);
+          if (tid !== y.tid) bad.push(`unit ${y.u}: account ${tid} was charged, not tenant ${y.tid} as previewed`);
+          if (got !== y.amt) diff.push(`unit ${y.u}: preview ${fromCents(y.amt)}, charged ${got === null ? String(h.ChargeAmount) : fromCents(got)}`);
+          const b = before.get(tid), now = await todays(tid), added = now.filter((z) => !b?.ids.has(z.ChargeID));
+          if (added.length !== 1 || added[0].ChargeID !== h.ChargeID) bad.push(`tenant ${tid}: new charges today ${added.map((z) => z.ChargeID).join(", ") || "none"}, the posted reading names charge ${h.ChargeID}`);
+          const bal = await balance(tid);
+          if (b && b.bal !== null && got !== null && bal !== b.bal + got) bad.push(`tenant ${tid}: the balance moved by ${bal === null ? "(unreadable)" : fromCents(bal - b.bal)}, not ${fromCents(got)}`);
+          const mm = m1.find((z) => z.UtilityMeterReadingID === y.x.UtilityMeterReadingID);
+          if (!mm || readingOf(mm.PreviousReading, mm.PreviousReadingDate) !== readingOf(y.x.CurrentReading, y.cd)) bad.push(`meter ${y.x.UtilityMeterReadingID}: previous reading now ${mm ? readingOf(mm.PreviousReading, mm.PreviousReadingDate) || "(none)" : "(meter not found)"}, not ${readingOf(y.x.CurrentReading, y.cd)}`);
+          done.push(`unit ${y.u} tenant ${tid}: charge ${h.ChargeID} ${got === null ? String(h.ChargeAmount) : fromCents(got)}`);
+        }
+        const o1 = await other(), on = o0 && o1 ? o1.filter((z) => !o0.some((w) => w.UtilityReadingsHistoryID === z.UtilityReadingsHistoryID)).length : null;
+        const sum = h1.reduce((sm, y) => sm + (cents(String(y.ChargeAmount), true) ?? NaN), 0), ok = !bad.length && !diff.length;
+        const seen = `posting ${pid ?? "(id unknown)"}: ${h1.length} posted reading${h1.length === 1 ? "" : "s"}, charged ${Number.isNaN(sum) ? "(unreadable)" : fromCents(sum)}`;
+        // live: an error answer (HTTP 500 "Required privilege: Posting Rollback.") although the posting was made in full: the read-back decides
+        const err = ok && status !== undefined && (status < 200 || status >= 300) ? `POSTED, although Rent Manager answered HTTP ${status} (an error): "${um || (text ?? "").slice(0, 300)}".\n` : "";
+        const more = `${err}${done.join("\n")}\n/UtilityReadingsHistories: ${on === null ? "could not be read" : `${on} new rows`} (a second record of the posting; what it holds is not proven).`;
+        return { ok, seen, ref: pid, more, ...(err ? { made: true as const } : {}), ...(ok ? {} : { say: `POSTED${diff.length ? `, BUT the amount differs from the preview: ${diff.join("; ")}` : ""}${bad.length ? `${diff.length ? "; and" : ", BUT NOT AS EXPECTED:"} ${bad.join("; ")}` : ""}. ${seen}.\n${more}\nDo NOT post again; check it in Rent Manager (a rollback is done there by a person).` }) };
+      } };
+    TOTALS.set(ch, fromCents(total));
+    return { changes: [ch] };
+  },
+};
+
+export const ACTIONS: Action[] = [setCustomField, addNote, setMarketRent, setUnitField, postCharge, creditTenant, setRecurringCharge, setMeterReading, addMeter, postUtilityReadings];
 const UNDO_TOOL = { name: "undo_last_write", title: "Undo the last write (asks the user to confirm)",
   description: "Rent Manager WRITE: put back the value that this server's last custom field or unit field write replaced, only if the record still shows what that write left. kind and id (both) limit it to that record's last write. The user is shown old and new value in a form and must confirm. A meter reading is put back only when it had a value. An undo is not undone again; notes, market rent, charges, credits and added recurring charges are not undone (a recurring charge's amount or end date is).",
   inputSchema: { type: "object", properties: { kind: kindProp(UDF_KINDS), id: { type: "integer", description: "TenantID, UnitID, PropertyID or ProspectID (with kind)" } }, additionalProperties: false },
@@ -807,9 +1409,9 @@ const BATCHES = [batchTool("set_custom_fields", setCustomField, "Set several cus
     "Rent Manager WRITE: set the current reading and date of 2 to 25 utility meters with ONE confirmation. Each row is checked like set_meter_reading; one form shows every meter's old and new reading, previous reading and usage, and the user confirms all or none. Rows are written one at a time in order and read back; the first that fails stops the rest. Nothing is posted or billed."),
   batchTool("post_charges", postCharge, "Post several charges (asks the user to confirm and type the total again)", "Post several charges",
     "Rent Manager WRITE (money): post 2 to 25 charges dated today, each row like post_charge (id = TenantID, charge_type, amount, optional unit and comment). One form shows every charge and the total; the user confirms all or none AND types the total again. The total is at most RM_WRITE_MAX_TOTAL (default 1000). Rows are written one at a time in order, each re-read and read back (the tenant's balance must move by its amount); the first that fails stops the rest. The same charge twice in one batch is refused. This server cannot undo or void a charge.")];
-export const WRITE_TOOLS: Json[] = [...READ_TOOLS, ...ACTIONS.map((a) => ({ name: a.name, ...a.tool })), ...BATCHES.map(({ act, ...t }) => t), UNDO_TOOL];
+export const WRITE_TOOLS: Json[] = [...READ_TOOLS, ...ACTIONS.map((a) => ({ name: a.name, ...a.tool })), SET_METER_TYPE_TOOL, ...BATCHES.map(({ act, ...t }) => t), UNDO_TOOL];
 /** An unproven action (or its batch tool) is neither listed nor run unless RM_WRITE_UNPROVEN=1, a money action unless RM_WRITE_MONEY=1. */
-const offWhy = (ctx: Ctx, name: string) => { const a = ACTIONS.find((x) => x.name === name) ?? BATCHES.find((x) => x.name === name)?.act;
+const offWhy = (ctx: Ctx, name: string) => { const a = ACTIONS.find((x) => x.name === name) ?? BATCHES.find((x) => x.name === name)?.act ?? (name === "set_meter_type" ? PART_ACTIONS.uom : undefined);
   return a?.money && ctx.env.RM_WRITE_MONEY !== "1" ? `${name} posts money and is switched off (RM_WRITE_MONEY).`
     : a?.unproven && ctx.env.RM_WRITE_UNPROVEN !== "1" ? `${name} is not yet verified against Rent Manager and is switched off (RM_WRITE_UNPROVEN).` : ""; };
 export const switchedOff = (ctx: Ctx, name: string) => !!offWhy(ctx, name);
@@ -841,11 +1443,14 @@ async function undoLast(ctx: Ctx, a: Json, responses: Record<string, unknown> | 
   if (L.batch !== undefined && a.kind !== undefined) throw new NotRun(`that write was one row of a batch of ${L.of} changes (${L.ts}); a batch is undone whole, by undo_last_write without kind and id while it is the last write.`);
   if (B.length !== (L.of ?? 1) || B.some((r) => r.result !== "written")) throw new NotRun(`the last write (${L.ts}) was a batch of ${L.of} changes that was not completely written (its reply named each row's old value); it is not undone. Read the records and set them by hand.`);
   if (L.undoOf) throw new NotRun(`the last write was itself an undo; set the value again with ${an}`);
-  const act = ACTIONS.find((x) => x.name === L.action);
+  const act = ACTIONS.find((x) => x.name === L.action) ?? (L.action === "set_meter_type" && Object.hasOwn(PART_ACTIONS, String(L.revert?.part)) ? PART_ACTIONS[L.revert.part] : undefined);
   if (!act || B.some((r) => !r.revert || typeof r.after !== "string" || typeof r.ts !== "string")) throw new NotRun(L.action === "add_note" ? "a note can only be undone by deleting it, which this server never does. Add a correcting note, or remove it in Rent Manager yourself."
     : L.action === "set_market_rent" ? "market rent is not undone by this tool: undoing an added entry means deleting it. Use set_market_rent with a new From date, or correct it in Rent Manager."
     : L.action === "post_charge" ? "a posted charge is not undone by this server (voiding is never done here). Reverse it in Rent Manager."
     : L.action === "credit_tenant" ? "a credit is not undone by this server (voiding is never done here). Reverse it in Rent Manager."
+    : L.action === "post_utility_readings" ? "a utility posting is not rolled back by this server; that is done in Rent Manager by a person."
+    : L.action === "add_meter" ? "a meter cannot be removed through Rent Manager's API, and this server never deletes. Remove it in the program if it is wrong."
+    : L.action === "set_meter_type" ? "only a meter type's comment and a single edited row are undone here; an added row, a moved statement line, or an insert that renumbered rows, is not (that would mean deleting a row, which this server never does). Correct it with set_meter_type edit, or in the program (Services > Meter Types)."
     : L.action === "set_meter_reading" ? "that meter reading cannot be undone here: the reading was empty before, and putting back an empty reading is not proven. Correct it in Rent Manager."
     : L.action === "set_recurring_charge" ? "that recurring charge write cannot be undone here: an added row would have to be deleted (never done here; end it with set_recurring_charge mode end), and an old value that this tool cannot set (an empty end date, an amount of 0) cannot be given back. Correct it in Rent Manager."
     : "that write was logged without undo information");
@@ -869,6 +1474,32 @@ async function tMeters(ctx: Ctx, a: Json): Promise<string> {
       readingOf(x.CurrentReading, x.CurrentReadingDate) || "(none)", `${x.BillingMonth} ${x.BillingYear}`, `${x.IsPending ? "pending" : "not pending"} / ${x.ApprovalStatus}`].join(" | ")).join("\n");
 }
 
+/** Every meter type: standard ones with their calculation and variables, MU-Plus ones with their units, rate variables and dated rates,
+ *  calculation rows and statement fields. GETs of whole lists only. */
+async function tMeterTypes(ctx: Ctx, a: Json): Promise<string> {
+  const extra = Object.keys(a).filter((k) => k !== "id");
+  if (extra.length) throw new NotRun(`meter_types takes only id (not ${extra.join(", ")}).`);
+  const r = reader(ctx), all = async (p: string, params: Record<string, string> = {}) => ((await r.get(p, { pageSize: "1000", ...params })) ?? []) as Json[];
+  const one = a.id === undefined ? undefined : Number(a.id), of = (x: Json) => one === undefined || x.MeterTypeID === one;
+  const [types, std, sc, sv, plus, pv, pc, pf, ut, uom] = await Promise.all([all("/MeterTypes", { fields: "MeterTypeID,Name,ShortName,IsMUPlus" }),
+    all("/MeterTypesStandard", { fields: "MeterTypeID,FlatFee,MinimumCharge,IsPerDay,IsGraduated,UtilityTypeID,DefaultUoM,BillingUoM" }), all("/MeterTypeStandardCalculations"), all("/MeterTypeStandardVariables"),
+    all("/MeterTypesPlus", { fields: "MeterTypeID,UtilityTypeID,DefaultUoM,BillingUoM,DateRangeOptions,MinimumCharge,IsPerDay" }), all("/MeterTypePlusRateVariables", { embeds: "MeterTypePlusRates" }),
+    all("/MeterTypePlusCalculations"), all("/MeterTypePlusStatementFields"), all("/UtilityTypes"), all("/UtilityUnitOfMeasures")]);
+  const nm = (l: Json[], k: string, id: unknown) => (Number(id) > 0 ? `${String(l.find((x) => x[k] === id)?.Name ?? id).trim()}` : "(not set)");
+  const units = (x: Json) => `utility type ${nm(ut, "UtilityTypeID", x.UtilityTypeID)}, meter unit ${nm(uom, "UtilityUnitOfMeasureID", x.DefaultUoM)}, billing unit ${nm(uom, "UtilityUnitOfMeasureID", x.BillingUoM)}`;
+  const out = types.filter(of).map((t) => {
+    const id = t.MeterTypeID, head = `${id} | ${String(t.Name ?? "").trim()} | ${String(t.ShortName ?? "").trim()}`, p = plus.find((x) => x.MeterTypeID === id), st = std.find((x) => x.MeterTypeID === id);
+    if (p || t.IsMUPlus) return [`${head} | MU-Plus${p ? "" : " (its setup cannot be read by this login)"}`, ...(p ? [`  ${units(p)}; date range ${p.DateRangeOptions}`,
+      ...pv.filter((v) => v.MeterTypeID === id).map((v) => `  rate variable ${v.MeterTypePlusRateVariableID} ${v.Name}: ${(Array.isArray(v.MeterTypePlusRates) ? [...v.MeterTypePlusRates] : []).sort((x, y) => day(x.Date).localeCompare(day(y.Date))).map(rateShow).join("; ") || "(no dated rate)"}`),
+      ...pc.filter((c) => c.MeterTypeID === id).sort((x, y) => x.SortOrder - y.SortOrder).map((c) => `  calculation ${c.SortOrder}. ${c.VariableName} = ${c.Calculation}${c.Round == null ? "" : ` (round ${c.Round} ${c.RoundingMethod ?? ""})`}`),
+      ...pf.filter((f) => f.MeterTypeID === id).sort((x, y) => x.SortOrder - y.SortOrder).map((f) => `  statement field ${f.SortOrder}. ${f.Description ?? ""} | ${f.Title ?? ""} | ${f.Value ?? ""}`)] : [])].join("\n");
+    return [`${head} | Standard`, ...(st ? [`  ${units(st)}; flat charge ${money(st.FlatFee ?? 0)}, minimum charge ${money(st.MinimumCharge ?? 0)}${st.IsPerDay ? " per day" : ""}${st.IsGraduated ? ", graduated" : ""}`] : []),
+      ...sv.filter((v) => v.MeterTypeID === id).map((v) => `  variable ${v.Name} = ${v.Value}`), ...sc.filter((c) => c.MeterTypeID === id).map((c) => `  calculation up to ${c.Level}: ${c.Calculation}`)].join("\n");
+  });
+  const allowed = String(ctx.env.RM_WRITE_METER_TYPES ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  return !out.length ? `No meter type${one === undefined ? "s" : ` ${one}`} (they are added in the program: Services > Meter Types).` : `Meter types (${out.length}), id | name | short name | kind; set_meter_type may change: ${allowed.join(", ") || "none (RM_WRITE_METER_TYPES is empty)"}:\n${out.join("\n")}`;
+}
+
 async function tMarketRent(ctx: Ctx, a: Json): Promise<string> {
   const id = Number(a.id); if (!Number.isInteger(id) || id < 1) throw new NotRun("id must be a UnitID (a whole number)");
   const rows = await rents(reader(ctx), id);
@@ -884,6 +1515,9 @@ export async function writeCall(ctx: Ctx, name: string, args: Json, responses: R
     const out = name === "custom_fields" ? await tCustomFields(ctx, args) : name === "note_categories" ? await tNoteCategories(ctx, args)
       : name === "market_rent" ? await tMarketRent(ctx, args) : name === "write_access" ? await accessReport(ctx) : name === "undo_last_write" ? await undoLast(ctx, args, responses)
       : BATCHES.some((b) => b.name === name) ? await tBatch(ctx, BATCHES.find((b) => b.name === name)!, args, responses) : name === "meters" ? await tMeters(ctx, args)
+      : name === "meter_types" ? await tMeterTypes(ctx, args)
+      : name === "set_meter_type" ? await runWrite(ctx, Object.hasOwn(PART_ACTIONS, String(args.part)) ? PART_ACTIONS[args.part] : (() => { throw new NotRun(`part must be ${Object.keys(PARTS).join(", ")}.`); })(), { kind: "meter_type", ...args }, responses)
+      : act === postUtilityReadings ? await runWrite(ctx, act, (({ property, ...x }) => ({ ...x, kind: "property", id: property }))(args), responses)   // its record is the property
       : act ? await runWrite(ctx, act, only ? { kind: only, ...args } : args, responses) : `NOT RUN: no write tool ${name}`;   // a one-kind tool has no kind argument
     return typeof out === "string" ? { content: [{ type: "text", text: out }], isError: false } : out;
   } catch (e) {

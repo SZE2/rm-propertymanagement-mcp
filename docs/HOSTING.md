@@ -105,18 +105,35 @@ well under 100 MB a year.
   (`kind=audit` for the sign-in log; `who` is optional). Feedback sent from a chat is logged as a `send_feedback` call with its
   `feedbackId`, so each report leads to the calls of its connection.
 
-### Hosted write beta (a separate service, a test)
-The write test ([WRITE-TEST.md](WRITE-TEST.md)) can run on its **own** service, next to the read-only one (its own volume, domain,
-`RM_WEB_KEY` and saved logins; never turn it on for the production service). Without `RM_WRITE=1` the server is exactly the
-read-only one. With it, clients show it as "Rent Manager (write beta)", version `<version>-write-beta`.
+### Hosted write beta (a second address on the same server)
+The write test ([WRITE-TEST.md](WRITE-TEST.md)) runs on the same server as a second address ("door"):
+
+| Address | Who | What |
+|---|---|---|
+| `<RM_WEB_PUBLIC_URL>/mcp` | everyone, always | Exactly the read-only server: same tools, instructions, guides, name and version as a server without `RM_WRITE`, even for people who may write. A write tool name there is an unknown tool. |
+| `<RM_WEB_PUBLIC_URL>/mcp-write` | only with `RM_WRITE=1` | People who may write get the read tools plus the write tools and write guides; apps show it as "Rent Manager (write beta)", version `<version>-write-beta`. Anyone else signed in gets HTTP 403 with a one-line reason and no sign-in challenge, because signing in again cannot give a permission. Without `RM_WRITE=1` the address does not exist (404, like any unknown path). |
 
 | Variable | What it is |
 |---|---|
-| `RM_WRITE` | `1` turns the write tools on for this service. |
+| `RM_WRITE` | `1` opens `/mcp-write`. |
 | `RM_WRITE_PROPERTIES` | PropertyIDs that may be changed, comma-separated. Empty: every write is refused. Keep it to a test property. |
-| `RM_WRITE_EMAILS` | Optional: only people signed in by email with one of these addresses get the write tools; everyone else gets the read-only server. Unset: every signed-in user. |
-| `RM_WRITE_LOCATION` | Optional: the Rent Manager location (id) that write users without their own location (email sign-in) read and write in. Set it when the PropertyIDs above belong to a location other than the login's default. |
+| `RM_WRITE_EMAILS` | Optional: only people signed in by email with one of these addresses may use `/mcp-write`; everyone else is refused there (and keeps `/mcp`). Unset: every signed-in user. |
+| `RM_WRITE_LOCATION` | Optional: the Rent Manager location (id) that write users without their own location (email sign-in) read and write in on `/mcp-write`. Set it when the PropertyIDs above belong to a location other than the login's default. `/mcp` never uses it. |
+| `RM_WRITE_LOGIN` | Optional: the name of a saved login, `RM_WRITE_LOGIN=WRITER` for `RM_SHARED_WRITER="company/username/password"`. `/mcp-write` then reads AND writes as that login, with its own Rent Manager session; `/mcp` keeps each person's own login. The saved login needs no `RM_SHARED_WRITER_EMAILS` list: without one it is never offered on the sign-in page and nobody signs in as it. Only people signed in by email may use it (a password sign-in is refused on `/mcp-write`), and only when their own login is for the same company. Unset: `/mcp-write` uses the person's own login. |
 
+With `RM_WRITE_LOGIN`, `/mcp-write` shows only what the write login can see (for example only the test properties), while the
+same person's `/mcp` keeps their everyday view. Rent Manager's own history shows the write login for every change; the write log
+below is the record of who asked. A mistake in the write settings (no such saved login, a malformed one, a non-numeric
+`RM_WRITE_LOCATION`) never stops the server: `/mcp` keeps working, the server log says `write beta: /mcp-write is closed ...`
+(also `write_setup_error` in the sign-in log), and `/mcp-write` answers 403 with a plain message. If Rent Manager refuses the
+write login, `/mcp-write` says so and does not try again until the next deploy (no lockout); `/mcp` is not affected.
+
+- One sign-in serves both addresses: the same saved login (unless `RM_WRITE_LOGIN` is set), Rent Manager session, folder and call queue. An OAuth token is issued
+  for the server (stored for `/mcp`), whichever address the app connected to, and works on both; `/mcp-write` checks the user's
+  write permission on every request. `/mcp-write` has its own metadata, `/.well-known/oauth-protected-resource/mcp-write` (apps
+  require a resource that matches the address), and its 401 points there; `/mcp`'s metadata and 401 are unchanged.
+- The usage log records the address of every call (`endpoint`); the sign-in log marks sign-ins made for `/mcp-write`
+  (`door: "write"`), and their emailed code says "write beta". The admin users page does not show the address.
 - Each change is confirmed by the person in a form (MCP elicitation, revision 2026-07-28). An app that cannot show the form gets
   "NOT WRITTEN" and nothing is sent.
 - The write log (undo, "never send the same charge twice") is kept per user on the volume, `/data/write/u/<id>/write_log.jsonl`,
@@ -124,6 +141,19 @@ read-only one. With it, clients show it as "Rent Manager (write beta)", version 
 - Leave `RM_WRITE_MONEY`, `RM_WRITE_UNPROVEN`, `RM_WRITE_CHARGE_TYPES` and `RM_WRITE_MAX_*` unset on a hosted service: money and
   actions not yet proven live stay off. The write log is per user, so on a shared login one person's sent charge does not block
   another's.
+- Not yet tried: whether claude.ai and Claude Desktop accept a second connector on the same server with another path. Test that
+  with one account before telling people.
+
+**Moving it onto an existing read-only service (checklist)**
+1. Existing `/mcp` users: nothing changes (same tools, text, name, metadata and tokens; tests compare it with a server without
+   `RM_WRITE`). Their emailed sign-in code still says "read-only".
+2. Add the variables: `RM_WRITE=1`, `RM_WRITE_PROPERTIES=<test PropertyIDs>`, `RM_WRITE_EMAILS=<the testers>` (set it: unset means
+   every signed-in user may write), `RM_WRITE_LOGIN=<NAME>` with `RM_SHARED_<NAME>="company/username/password"` (a write-capable
+   Rent Manager user that sees the test properties; give it NO `_EMAILS` list, and do not move anyone off their read-only list),
+   and `RM_WRITE_LOCATION` if needed. Redeploy, then check the server log has no `write beta: /mcp-write is closed` line.
+3. Testers add a second connector with the address ending in `/mcp-write`.
+4. Roll back: unset `RM_WRITE` and redeploy. `/mcp-write` disappears, write tools are gone everywhere, `/mcp` is unchanged, and
+   tokens obtained through `/mcp-write` keep working on `/mcp`. The write logs stay on the volume.
 
 ## 6. Connect a chat app
 Give users the URL `<RM_WEB_PUBLIC_URL>/mcp`.

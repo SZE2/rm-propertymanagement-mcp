@@ -26,11 +26,7 @@ export function parseEmailLogins(env: Record<string, string | undefined>): Map<s
   if (!env.RESEND_API_KEY || !env.MAIL_FROM) throw new Error("RM_SHARED_<NAME>_EMAILS needs RESEND_API_KEY and MAIL_FROM (the codes are sent by email)");
   const out = new Map<string, SharedLogin>();
   for (const name of lists) {
-    // company/username/password: split on the first two slashes only, the password may hold any character
-    const raw = env[`RM_SHARED_${name}`] ?? "", a = raw.indexOf("/"), b = a < 0 ? -1 : raw.indexOf("/", a + 1);
-    const company = raw.slice(0, a).trim().toLowerCase(), username = raw.slice(a + 1, b).trim(), password = raw.slice(b + 1);
-    if (b < 0 || !COMPANY_RE.test(company) || !username || !password) throw new Error(`RM_SHARED_${name} must be set to company/username/password (it has an email list)`);
-    const login = { name, company, username, password };
+    const login = parseSharedLogin(env, name, " (it has an email list)");
     (env[`RM_SHARED_${name}_EMAILS`] ?? "").split(",").map((s) => s.trim()).filter(Boolean).forEach((item, n) => {
       const email = normEmail(item);
       if (!email) throw new Error(`RM_SHARED_${name}_EMAILS entry ${n + 1} is not an email address`);
@@ -39,6 +35,16 @@ export function parseEmailLogins(env: Record<string, string | undefined>): Map<s
     });
   }
   return out;
+}
+
+/** One saved login RM_SHARED_<NAME>="company/username/password" (also one without an email list: RM_WRITE_LOGIN). Throws on a
+ *  mistake, never naming the password. */
+export function parseSharedLogin(env: Record<string, string | undefined>, name: string, why = ""): SharedLogin {
+  // split on the first two slashes only, the password may hold any character
+  const raw = env[`RM_SHARED_${name}`] ?? "", a = raw.indexOf("/"), b = a < 0 ? -1 : raw.indexOf("/", a + 1);
+  const company = raw.slice(0, a).trim().toLowerCase(), username = raw.slice(a + 1, b).trim(), password = raw.slice(b + 1);
+  if (!/^[A-Z0-9_]{1,40}$/.test(name) || b < 0 || !COMPANY_RE.test(company) || !username || !password) throw new Error(`RM_SHARED_${name} must be set to company/username/password${why}`);
+  return { name, company, username, password };
 }
 
 /** Sends through Resend's REST API (no SDK). Retries network errors, 429 and 5xx; logs only the status, never the address. */

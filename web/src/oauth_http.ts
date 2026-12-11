@@ -7,12 +7,17 @@ const CORS = { "access-control-allow-origin": "*", "access-control-allow-methods
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...CORS, ...headers } });
 
-export interface OAuthHttpOptions { origin: string; store: OAuthStore; registerPerHour?: number }
+export interface OAuthHttpOptions { origin: string; store: OAuthStore; registerPerHour?: number; write?: boolean }
 
 export class OAuthHttp {
   readonly origin: string;
   readonly resource: string;            // the MCP URL tokens are issued for (RFC 8707)
   readonly resourceMetadataUrl: string;
+  // Write door (RM_WRITE=1 only): /mcp-write has its own metadata (clients require a resource that prefixes their URL). Its tokens are
+  // stored for this.resource like every other: one audience per origin; the write door checks the user's permission on every request.
+  readonly write: boolean;
+  readonly writeResource: string;
+  readonly writeMetadataUrl: string;
   private store: OAuthStore;
   private regHits = new Map<string, number[]>();
   private regLimit: number;
@@ -21,6 +26,9 @@ export class OAuthHttp {
     this.origin = o.origin.replace(/\/$/, "");
     this.resource = `${this.origin}/mcp`;
     this.resourceMetadataUrl = `${this.origin}/.well-known/oauth-protected-resource`;
+    this.write = !!o.write;
+    this.writeResource = `${this.origin}/mcp-write`;
+    this.writeMetadataUrl = `${this.origin}/.well-known/oauth-protected-resource/mcp-write`;
     this.store = o.store;
     this.regLimit = o.registerPerHour ?? 20;
   }
@@ -31,7 +39,9 @@ export class OAuthHttp {
     if (req.method === "OPTIONS" && (p.startsWith("/.well-known/") || p.startsWith("/oauth/"))) return new Response(null, { status: 204, headers: CORS });
     if (req.method === "GET" && (p === "/.well-known/oauth-protected-resource" || p === "/.well-known/oauth-protected-resource/mcp"))
       return json({ resource: this.resource, authorization_servers: [this.origin], bearer_methods_supported: ["header"], resource_name: "Rent Manager (read-only)" }, 200, { "cache-control": "public, max-age=300" });
-    if (req.method === "GET" && (p === "/.well-known/oauth-authorization-server" || p === "/.well-known/oauth-authorization-server/mcp"))
+    if (this.write && req.method === "GET" && p === "/.well-known/oauth-protected-resource/mcp-write")
+      return json({ resource: this.writeResource, authorization_servers: [this.origin], bearer_methods_supported: ["header"], resource_name: "Rent Manager (write beta)" }, 200, { "cache-control": "public, max-age=300" });
+    if (req.method === "GET" && (p === "/.well-known/oauth-authorization-server" || p === "/.well-known/oauth-authorization-server/mcp" || (this.write && p === "/.well-known/oauth-authorization-server/mcp-write")))
       return json(this.serverMetadata(), 200, { "cache-control": "public, max-age=300" });
     if (req.method === "POST" && p === "/oauth/register") return this.register(req, ip);
     if (req.method === "POST" && p === "/oauth/token") return this.token(req);
@@ -66,8 +76,13 @@ export class OAuthHttp {
     const challenge = raw("code_challenge");
     if (!challenge || !/^[A-Za-z0-9_-]{43}$/.test(challenge) || raw("code_challenge_method") !== "S256") return bad("invalid_request", "PKCE with code_challenge_method S256 is required.");
     const resource = raw("resource");
-    if (resource && resource.replace(/\/$/, "") !== this.resource) return bad("invalid_target", "Unknown resource.");
+    if (resource && resource.replace(/\/$/, "") !== this.resource && !this.forWrite(resource)) return bad("invalid_target", "Unknown resource.");
     return { kind: "ok", client, redirectUri, state, challenge };
+  }
+
+  /** The write door's resource (only while the service has RM_WRITE=1). */
+  forWrite(resource: unknown): boolean {
+    return this.write && typeof resource === "string" && resource.replace(/\/$/, "") === this.writeResource;
   }
 
   /** Every authorization redirect, success or error, carries iss (RFC 9207). */
@@ -77,19 +92,20 @@ export class OAuthHttp {
     return u.toString();
   }
 
-  /** Bearer check for /mcp, before the SDK sees the request (LESSONS 7). */
-  async authenticate(authorization: string | null): Promise<AuthInfo | Response> {
+  /** Bearer check for /mcp (or /mcp-write: write = true), before the SDK sees the request (LESSONS 7). */
+  async authenticate(authorization: string | null, write = false): Promise<AuthInfo | Response> {
+    const resourceMetadataUrl = write ? this.writeMetadataUrl : this.resourceMetadataUrl;
     const verifier = { verifyAccessToken: async (token: string): Promise<AuthInfo> => {
       const a = this.store.authenticate(token, this.resource);
       if (!a) throw Object.assign(new Error("invalid token"), { invalid: true });
       return { token, clientId: a.clientId, scopes: ["rentmanager"], expiresAt: Math.floor(a.expiresAt / 1000), resource: new URL(this.resource), extra: { user: a.userId, conn: a.familyId } };   // conn: one connection (token family), for the usage log
     } };
     try {
-      return await verifyBearerToken(authorization, { verifier, expectedResource: new URL(this.resource), resourceMetadataUrl: this.resourceMetadataUrl });
+      return await verifyBearerToken(authorization, { verifier, expectedResource: new URL(this.resource), resourceMetadataUrl });
     } catch (e) {
       // our verifier's own refusal becomes the standard invalid_token challenge
       const err = (e as { invalid?: boolean }).invalid ? new OAuthError("invalid_token", "The access token is invalid or expired.") : e;
-      return bearerAuthChallengeResponse(err, { resourceMetadataUrl: this.resourceMetadataUrl });
+      return bearerAuthChallengeResponse(err, { resourceMetadataUrl });
     }
   }
 
@@ -106,7 +122,7 @@ export class OAuthHttp {
   private async token(req: Request) {
     const p = await params(req);
     const r = p.grant_type === "authorization_code"
-      ? this.store.exchangeCode({ clientId: p.client_id, clientSecret: p.client_secret, code: p.code, redirectUri: p.redirect_uri, verifier: p.code_verifier, resource: p.resource }, this.resource)
+      ? this.store.exchangeCode({ clientId: p.client_id, clientSecret: p.client_secret, code: p.code, redirectUri: p.redirect_uri, verifier: p.code_verifier, resource: this.forWrite(p.resource) ? this.resource : p.resource }, this.resource)
       : p.grant_type === "refresh_token"
         ? this.store.refresh({ clientId: p.client_id, clientSecret: p.client_secret, refreshToken: p.refresh_token })
         : { ok: false as const, status: 400, error: "unsupported_grant_type", description: "Use authorization_code or refresh_token." };

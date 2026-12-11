@@ -24,7 +24,11 @@ export const WRITE_PATHS: RegExp[] = [/^POST \/(?:Tenants|Units|Properties|Prosp
   /^POST \/Tenants\/\d+\/Charges$/,
   /^POST \/Tenants\/\d+\/Credits$/,
   /^POST \/Tenants\/\d+\/RecurringCharges$/,
-  /^POST \/UtilityMeterReadings$/];
+  /^POST \/UtilityMeterReadings$/,
+  /^POST \/MeterTypesPlus$/,
+  /^POST \/MeterTypesPlus\/\d+\/(?:MeterTypePlusRateVariables|MeterTypePlusCalculations|MeterTypePlusStatementFields)$/,
+  /^POST \/MeterTypePlusRateVariables\/\d+\/MeterTypePlusRates$/,
+  /^POST \/Utilities\/PostUtilities$/];
 // UnitModel's scalar fields (spec/models/UnitModel.json) without the server-maintained CreateDate, CreateUserID, UpdateDate, UpdateUserID and
 // the server-set IsVacant, LastSuccessfulOnlineListingsPosting: the only keys a POST /Units row may carry (it replaces the whole row)
 export const UNIT_KEYS = ["UnitID", "PropertyID", "Name", "Comment", "UnitTypeID", "SquareFootage", "FloorID", "MaxOccupancy", "Bedrooms", "Bathrooms", "Length", "Width",
@@ -48,6 +52,22 @@ export const METER_KEYS = ["UtilityMeterReadingID", "UtilityID", "MeterTypeID", 
   "ReadingType", "UtilityReadingFileMapID", "ReadingUoM", "ServiceManagerIssueID", "IsPending", "ReadingDueDate", "ExceptionReasonID", "ApprovalStatus", "ConditionalApproverNote",
   "FinalApproverNote", "ReviewerUserID", "ConditionalApproverUserID", "FinalApproverUserID", "ConsumptionRange", "ConsumptionRangeThemeColorID", "ConsumptionRangeHex",
   "SiteClassification", "ConcurrencyID", "MetaTag"];
+
+// A new meter row (add_meter): only these keys, no UtilityMeterReadingID (spec UtilityMeterReadingModel; which keys Rent Manager requires is not known)
+export const NEW_METER_KEYS = ["UtilityID", "PropertyID", "UnitID", "MeterNumber", "MeterTypeID", "UseDefaultMeterType", "PreviousReading", "PreviousReadingDate"];
+// MeterTypePlusModel's scalar fields (spec/models/MeterTypePlusModel.json) without the server's stamps: the only keys a POST /MeterTypesPlus row may carry
+export const PLUS_KEYS = ["MeterTypeID", "Name", "ShortName", "IsMUPlus", "DateRangeOptions", "MinimumCharge", "IsPerDay", "IsGraduated", "ConversionFormula", "IsRangeEqual", "BaseRate", "BaseLine",
+  "ExcessRate", "StatementPosition", "Comments", "UtilityTypeID", "DefaultUoM", "BillingUoM", "IsAutoConvertMeterUoMToBillingUoM", "ConcurrencyID", "MetaTag"];
+// the children of an MU-Plus meter type, posted under /MeterTypesPlus/{id}/<list> (spec models MeterTypePlusRateVariable / Rate / Calculation / StatementField)
+export const PLUS_CHILD_KEYS: Record<string, string[]> = { MeterTypePlusRateVariables: ["MeterTypeID", "Name", "MeterTypePlusRates"],
+  MeterTypePlusCalculations: ["MeterTypeID", "VariableName", "Calculation", "Round", "RoundingMethod", "Description", "SortOrder"], MeterTypePlusStatementFields: ["MeterTypeID", "Description", "Title", "Value", "SortOrder"] };
+export const RATE_KEYS = ["MeterTypePlusRateID", "MeterTypePlusRateVariableID", "Date", "StandardRate", "LowIncomeRate", "Description"];
+// an existing child row is sent with its own id (an edit); calculations and statement fields have no stamps, a rate has these (sent as read)
+export const PLUS_CHILD_ID: Record<string, string> = { MeterTypePlusCalculations: "MeterTypePlusCalculationID", MeterTypePlusStatementFields: "MeterTypePlusStatementFieldID" };
+export const RATE_STAMPS = ["CreateUserID", "CreateDate", "UpdateUserID", "UpdateDate", "ConcurrencyID"];
+// PostUtilityModel (GET /APIInformation/ModelInformation?name=PostUtilityModel, live 2026-12-11): the only keys a POST /Utilities/PostUtilities body may carry
+export const POST_UTILITY_KEYS = ["PropertyIDs", "UtilityIDs", "UnitIDs", "PostDate", "UseCurrentReadingDate", "PostZeroCharge", "Memo", "CreateInvoice", "Comment", "PostMoveOutReadingsOnly"];
+const POST_UTILITY_OFF = ["UseCurrentReadingDate", "PostZeroCharge", "CreateInvoice", "PostMoveOutReadingsOnly"];
 
 interface Method { Name: string; HasGet: boolean; HasSingleGet: boolean; HasMultiGet: boolean; HasGetAll: boolean; IDIsParameter: boolean; IsWorkflowEndpoint?: boolean }
 
@@ -75,11 +95,16 @@ export function buildAllowlist(methodsDir: string): RegExp {
   return new RegExp(`^/(?:${alts.join("|")})$`);
 }
 
+/** The write allow-lists from the settings (RM_WRITE_PROPERTIES, RM_WRITE_METER_TYPES, RM_WRITE_UTILITIES), for RmOptions.scope. */
+export const writeScope = (env: Record<string, string | undefined>) => { const l = (k: string) => String(env[k] ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  return { properties: l("RM_WRITE_PROPERTIES"), meterTypes: l("RM_WRITE_METER_TYPES"), utilities: l("RM_WRITE_UTILITIES") }; };
+
 /** A Rent Manager company code: it becomes part of a hostname, so only letters, digits and dashes. */
 export const COMPANY_RE = /^[A-Za-z0-9-]{1,63}$/;
 export type RmFor = (company: string) => RmClient;
 
-export interface RmOptions { baseUrl: string; allow: RegExp; writes?: boolean; timeoutMs?: number; ratePerSec?: number; fetchImpl?: typeof fetch }
+/** scope: the RM_WRITE_PROPERTIES, RM_WRITE_METER_TYPES and RM_WRITE_UTILITIES lists, checked again here for the writes that create rows, change meter types or post utilities. */
+export interface RmOptions { baseUrl: string; allow: RegExp; writes?: boolean; scope?: { properties: string[]; meterTypes: string[]; utilities?: string[] }; timeoutMs?: number; ratePerSec?: number; fetchImpl?: typeof fetch }
 export interface RmResponse { status: number; headers: Headers; body: unknown }
 export type GetOpts = { params?: Record<string, unknown>; location?: string; timeoutMs?: number; text?: boolean; bytes?: boolean; rawQuery?: string; checkedPrivileges?: boolean };
 
@@ -89,7 +114,7 @@ export class RmClient {
   private rate: { remaining: string | null; reset: string | null } = { remaining: null, reset: null };   // last x-ratelimit-* seen
   constructor(o: RmOptions) {
     if (!/^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(o.baseUrl)) throw new RmError("bad Rent Manager base URL");
-    this.o = { timeoutMs: 90_000, ratePerSec: 7, fetchImpl: fetch, writes: false, ...o };
+    this.o = { timeoutMs: 90_000, ratePerSec: 7, fetchImpl: fetch, writes: false, scope: { properties: [], meterTypes: [] }, ...o };
   }
 
   /** True when the path is a documented GET read (no query string). */
@@ -138,9 +163,44 @@ export class RmClient {
     if (rc && !(row(RC_KEYS) && u.Amount >= 0 && u.Frequency === 1 && posInt(u.ChargeTypeID) && [undefined, Number(rc[1])].includes(u.EntityKeyID) && [undefined, Number(rc[1])].includes(u.TenantID)
       && [undefined, "Tenant"].includes(u.EntityType)))
       throw new RmError(`POST ${p} is sent only as one recurring charge row of that tenant: EntityKeyID ${rc[1]}, Frequency 1, a ChargeTypeID, an Amount of 0 or more, only ${RC_KEYS.join(", ")}, no nested values; nothing was sent`);
+    const obj = (x: unknown): x is Record<string, any> => !!x && typeof x === "object" && !Array.isArray(x), sc = this.o.scope;
+    const only = (x: Record<string, unknown>, keys: string[], nul = false) => Object.entries(x).every(([k, v]) => keys.includes(k) && (scalar(v) || (nul && v === null)));
+    const newRate = (x: unknown): x is Record<string, any> => obj(x) && only(x, RATE_KEYS.slice(1)) && typeof x.StandardRate === "number" && Number.isFinite(x.StandardRate) && typeof x.Date === "string";
+    const isNew = p === "/UtilityMeterReadings" && obj(u) && !("UtilityMeterReadingID" in u);
+    // a NEW meter row (no id): fixed keys, an explicit meter type, on a listed property (that the unit is on it is checked by the engine's read)
+    if (isNew && !(only(u, NEW_METER_KEYS) && ["UtilityID", "PropertyID", "UnitID", "MeterTypeID"].every((k) => posInt(u[k])) && typeof u.MeterNumber === "string" && !!u.MeterNumber.trim()
+      && u.UseDefaultMeterType === false && typeof u.PreviousReading === "number" && u.PreviousReading >= 0 && typeof u.PreviousReadingDate === "string" && sc.properties.includes(String(u.PropertyID))))
+      throw new RmError(`POST /UtilityMeterReadings without an id is sent only as one new meter: ${NEW_METER_KEYS.join(", ")}, UseDefaultMeterType false, on a property in RM_WRITE_PROPERTIES; nothing was sent`);
+    // meter types: only those in RM_WRITE_METER_TYPES; the type row whole (scalar keys), or ONE child row of known keys: new (no id), or a calculation
+    // or statement field with its own positive id (an edit). A new rate variable carries exactly its one first rate; an existing one is never sent.
+    const mt = /^\/MeterTypesPlus(?:\/(\d+)\/(\w+))?$/.exec(p);
+    if (mt) {
+      const id = mt[1] ? Number(mt[1]) : u?.MeterTypeID, keys = mt[2] ? PLUS_CHILD_KEYS[mt[2]] : PLUS_KEYS, isVar = mt[2] === "MeterTypePlusRateVariables", rates: unknown = u?.MeterTypePlusRates;
+      const own = mt[2] ? PLUS_CHILD_ID[mt[2]] : undefined;
+      const ok = obj(u) && !!keys && posInt(id) && sc.meterTypes.includes(String(id)) && u.MeterTypeID === id && (mt[2] ? true : typeof u.Name === "string" && !!u.Name.trim())
+        && only(isVar ? { ...u, MeterTypePlusRates: 0 } : u, own ? [...keys, own] : keys, !!mt[2]) && (!own || !(own in u) || posInt(u[own]))
+        && (!isVar || (typeof u.Name === "string" && !!u.Name.trim() && Array.isArray(rates) && rates.length === 1 && newRate(rates[0])));
+      if (!ok) throw new RmError(`POST ${p} is sent only as one row of a meter type listed in RM_WRITE_METER_TYPES, of known fields (a new rate variable with its one first rate); nothing was sent`);
+    }
+    // a dated rate added to an existing rate variable: ONE new rate row, nothing existing is sent. This path names no meter type, so rm.ts cannot
+    // re-check RM_WRITE_METER_TYPES here: the engine (set_meter_type part rate) sends it only for a variable its own read found on a listed type.
+    const rv = /^\/MeterTypePlusRateVariables\/(\d+)\/MeterTypePlusRates$/.exec(p);
+    // an existing rate (an edit, only before any reading is posted: the engine checks that): its id, this variable, every stamp as read
+    const oldRate = (x: unknown) => obj(x) && only(x, [...RATE_KEYS, ...RATE_STAMPS]) && posInt(x.MeterTypePlusRateID) && RATE_STAMPS.every((k) => k in x) && typeof x.StandardRate === "number" && Number.isFinite(x.StandardRate) && typeof x.Date === "string";
+    if (rv && !((newRate(u) || oldRate(u)) && [newRate(u) ? undefined : Number(rv[1]), Number(rv[1])].includes(u.MeterTypePlusRateVariableID)))
+      throw new RmError(`POST ${p} is sent only as one rate of that rate variable: new (${RATE_KEYS.slice(1).join(", ")}, a numeric StandardRate and a Date) or an existing one with its MeterTypePlusRateID and every stamp as read; nothing was sent`);
     // one existing meter row, known scalar keys only; the path pattern allows no query string (no saveOptions)
-    if (p === "/UtilityMeterReadings" && !(u && typeof u === "object" && !Array.isArray(u) && posInt(u.UtilityMeterReadingID) && Object.entries(u).every(([k, v]) => METER_KEYS.includes(k) && scalar(v))))
+    if (p === "/UtilityMeterReadings" && !isNew && !(u && typeof u === "object" && !Array.isArray(u) && posInt(u.UtilityMeterReadingID) && Object.entries(u).every(([k, v]) => METER_KEYS.includes(k) && scalar(v))))
       throw new RmError("POST /UtilityMeterReadings is sent only as one row of an existing meter: a positive UtilityMeterReadingID, only known meter reading fields, no nested or empty values; nothing was sent");
+    // money: a utility posting (a workflow endpoint taking ONE model, not a list): one listed property, one listed utility, 1 to 25 units,
+    // invoices, zero charges, the reading date as post date and move-out-only all off; never a query string (the path pattern ends at PostUtilities)
+    if (p === "/Utilities/PostUtilities") {
+      const b = body as Record<string, any>, ids = (x: unknown, n: number) => Array.isArray(x) && x.length >= 1 && x.length <= n && x.every(posInt) && new Set(x).size === x.length;
+      if (!(obj(b) && Object.keys(b).every((k) => POST_UTILITY_KEYS.includes(k)) && ids(b.PropertyIDs, 1) && sc.properties.includes(String(b.PropertyIDs[0]))
+        && ids(b.UtilityIDs, 1) && (sc.utilities ?? []).includes(String(b.UtilityIDs[0])) && ids(b.UnitIDs, 25) && POST_UTILITY_OFF.every((k) => b[k] === false)
+        && typeof b.PostDate === "string" && ["Memo", "Comment"].every((k) => b[k] === undefined || typeof b[k] === "string")))
+        throw new RmError(`POST ${p} is sent only as one posting: exactly one PropertyID in RM_WRITE_PROPERTIES, one UtilityID in RM_WRITE_UTILITIES, 1 to 25 distinct UnitIDs, a PostDate, ${POST_UTILITY_OFF.join(", ")} all false, only ${POST_UTILITY_KEYS.join(", ")}; nothing was sent`);
+    }
     const headers: Record<string, string> = { "x-rm12api-apitoken": token, "content-type": "application/json" };
     if (opts.location) {
       if (!/^\d{1,9}$/.test(opts.location)) throw new RmError("bad location id");

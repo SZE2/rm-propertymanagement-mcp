@@ -16,7 +16,8 @@ own Rent Manager login, so Rent Manager's per-user property access and privilege
 - `web/src/stdio.ts` + `local.ts`: the local server (`.env` login, token cache). `setup.ts`, `doctor.ts`, `spec_build.ts`
   (API structure download + index), `hygiene.ts` (privacy scan, public tree), `make_issue.ts` (scrubbed issue drafts).
 - `web/src/main.ts` + `app.ts`: the hosted server. `/mcp` (2026-07-28 stateless and `initialize` clients through one
-  `createMcpHandler(factory)`), `/health`, OAuth, the sign-in page, download links, feedback.
+  `createMcpHandler(factory)`), `/health`, OAuth, the sign-in page, download links, feedback. With `RM_WRITE=1` a second handler
+  serves `/mcp-write` (write beta, see HOSTING.md); `/mcp` stays the read-only server for everyone.
 
 ## How a hosted call runs
 One Node process serves everyone. Each signed-in user gets one engine context: their own folder (`<RM_WEB_DATA>/u/<sha256 of

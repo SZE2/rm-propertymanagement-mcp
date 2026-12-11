@@ -37,10 +37,10 @@ export async function startServer(fakeUrl: string, extra: Record<string, string>
 }
 
 /** Full OAuth sign-in through the Rent Manager page; returns the access token. */
-export async function signIn(url: string, username: string, password: string): Promise<string> {
+export async function signIn(url: string, username: string, password: string, resource?: string): Promise<string> {
   const reg = await (await fetch(url + "/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [CB] }) })).json();
   const v = randomBytes(32).toString("base64url"), c = createHash("sha256").update(v).digest("base64url");
-  const q = new URLSearchParams({ client_id: reg.client_id, redirect_uri: CB, response_type: "code", code_challenge: c, code_challenge_method: "S256" });
+  const q = new URLSearchParams({ client_id: reg.client_id, redirect_uri: CB, response_type: "code", code_challenge: c, code_challenge_method: "S256", ...(resource ? { resource } : {}) });
   const page = await fetch(`${url}/oauth/authorize?${q}`);
   const csrf = /name="csrf" value="([^"]+)"/.exec(await page.text())![1];
   const cookie = /rm_csrf=([^;]+)/.exec(page.headers.get("set-cookie")!)![1];
@@ -48,7 +48,7 @@ export async function signIn(url: string, username: string, password: string): P
     body: new URLSearchParams({ ...Object.fromEntries(q), csrf, company: "examplecompany", username, password }).toString() });
   const code = new URL(r.headers.get("location")!).searchParams.get("code")!;
   const t = await (await fetch(url + "/oauth/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ grant_type: "authorization_code", client_id: reg.client_id, code, redirect_uri: CB, code_verifier: v }) })).json();
+    body: new URLSearchParams({ grant_type: "authorization_code", client_id: reg.client_id, code, redirect_uri: CB, code_verifier: v, ...(resource ? { resource } : {}) }) })).json();
   return t.access_token;
 }
 

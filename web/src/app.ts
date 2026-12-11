@@ -17,7 +17,8 @@ export type Json = Record<string, unknown>;
 export interface AppOptions {
   root: string;             // the repo: recipes/, skills/, spec/, the built card
   dataRoot: string;         // per-user folders live under here
-  ctxFor: (userKey: string) => Ctx;   // this user's engine context (their folder, their Rent Manager session); the catalog for "" (no user)
+  ctxFor: (userKey: string, write?: boolean) => Ctx;   // this user's engine context (their folder, their Rent Manager session); the catalog for "" (no user).
+                            // write = the /mcp-write door: their write context if they may write; never write without it
   maxCalls: number;         // tool calls running at once in this process (memory: a 20,000-row answer can take ~350 MB)
   callTimeoutMs: number;    // answer "did not answer" after this; the call itself still finishes and keeps its slot
   sessions?: Sessions;      // signed-in users: renew the Rent Manager session with the stored login (absent in dev mode)
@@ -27,11 +28,11 @@ export interface AppOptions {
   feedback?: (userId: string, f: { kind: string; tool: string; summary: string; details: string }) => string;   // returns the reply text
   onCall?: (e: CallEvent) => void;   // every tool call, after it answered: the hosted usage log (never throws into the call)
   onRunStart?: (userId: string) => void;   // an engine run starts (after any queue): the usage log resets its Rent Manager counter
-  write?: boolean;          // the service has RM_WRITE=1: users whose context can write get the write tools, guides and name
+  write?: boolean;          // the service has RM_WRITE=1: writeHandler (/mcp-write) gives users who may write the write tools, guides and name
 }
 /** One answered tool call, for the usage log. `args` is what the engine got; `purpose` the optional words the AI added. */
 export interface CallEvent {
-  user: string; clientId?: string; conn?: string; userAgent?: string; client?: { name?: string; version?: string };
+  user: string; endpoint: "/mcp" | "/mcp-write"; clientId?: string; conn?: string; userAgent?: string; client?: { name?: string; version?: string };
   tool: string; args: Json; purpose?: string; secs: number; result: Json;
   runSecs?: number;   // the engine run itself; secs also counts waiting behind this user's other calls and session renewal
 }
@@ -124,7 +125,9 @@ const SIGN_IN_AGAIN = "Your Rent Manager sign-in no longer works (the password w
 const UNAVAILABLE = "Rent Manager could not be reached to renew your session. Try again in a minute.";
 const RENEWAL_ERRORS: Partial<Record<Renewal, string>> = { invalid: SIGN_IN_AGAIN,
   refused: "Rent Manager refused the shared login your administrator assigned to your email. Ask the administrator to check it.",
-  ended: "Your access to this server was removed. Ask the administrator if you still need it." };
+  ended: "Your access to this server was removed. Ask the administrator if you still need it.",
+  write_refused: "NOT RUN: Rent Manager refused the login the administrator set for this write beta (RM_WRITE_LOGIN), so nothing was read or written here. " +
+    "Ask the administrator to check it. The read-only address ending in /mcp is not affected." };
 const renewalError = (r: Renewal) => text(RENEWAL_ERRORS[r] ?? UNAVAILABLE);
 const expired = (r: Json) => r.isError === true && JSON.stringify(r.content ?? "").includes("RM_SESSION_EXPIRED");
 
@@ -165,7 +168,8 @@ export class CallLimiter {
 
 export async function createApp(o: AppOptions) {
   const skills = await loadSkillCatalog(o.root, true, {});   // the shipped guides only: never a folder's private local/skills
-  const writeSkills = o.write ? await loadSkillCatalog(o.root, true, {}, true) : skills;   // + skills-write/, only for users who can write
+  // + skills-write/, only for users who can write; a broken write guide must not stop /mcp from starting
+  const writeSkills = o.write ? await loadSkillCatalog(o.root, true, {}, true).catch((e) => { console.error(`write beta: write guides not loaded: ${(e as Error).message}`); return skills; }) : skills;
   const catalog = o.ctxFor("");
   // the card is optional: without its built file the tools carry no _meta and nothing else changes
   const cardFile = path.join(o.root, "web", "src", "cards", "dist", "table-v3.html");
@@ -175,10 +179,10 @@ export async function createApp(o: AppOptions) {
   const limiter = new CallLimiter(o.maxCalls, o.callTimeoutMs);
   const ran = new Map<string, number>();   // per user: how long the latest engine run took (each user's calls run one at a time)
   const isWrite = (name: string) => WRITE_TOOLS.some((t) => t.name === name);
-  const call = async (user: string, name: string, args: Json, responses?: Record<string, unknown>): Promise<Json> => {
+  const call = async (user: string, name: string, args: Json, write: boolean, responses?: Record<string, unknown>): Promise<Json> => {
     const r = await limiter.run(user, async () => {
       o.onRunStart?.(user);
-      const t = Date.now(), c = o.ctxFor(user);
+      const t = Date.now(), c = o.ctxFor(user, write);
       try { return await (c.rmWrite && isWrite(name) ? writeCall(c, name, structuredClone(args), responses) : toolsCall(c, name, structuredClone(args) as never)) as Json; }
       finally { ran.set(user, (Date.now() - t) / 1000); }
     });
@@ -187,12 +191,15 @@ export async function createApp(o: AppOptions) {
     return r as Json;
   };
 
-  const factory = (ctx: { authInfo?: { clientId?: string; extra?: Record<string, unknown> } }) => {
+  // One factory per door: /mcp never has write (exactly the read-only server, for everyone); /mcp-write only for users who may write
+  // (main.ts refuses the others before this). Two handlers, so nothing the SDK keeps per handler can cross doors.
+  const factory = (write: boolean) => (ctx: { authInfo?: { clientId?: string; extra?: Record<string, unknown> } }) => {
     const authInfo = ctx.authInfo;
     const user = ctx.authInfo?.extra?.user as string | undefined;
     const dev = ctx.authInfo?.extra?.dev === true;   // local dev user: no stored login, its token file is managed by hand
-    const writes = !!o.ctxFor(user ?? "").rmWrite;   // this user may write (service RM_WRITE=1, RM_WRITE_EMAILS): else exactly the read-only server
-    const mcp = buildServer(() => o.ctxFor(user ?? ""), writes ? writeSkills : skills, { prompts: { listChanged: false }, completions: {}, resources: { listChanged: false } }, writes);
+    const cx = () => o.ctxFor(user ?? "", write);
+    const writes = write && !!cx().rmWrite;   // the write door and this user may write (service RM_WRITE=1, RM_WRITE_EMAILS)
+    const mcp = buildServer(cx, writes ? writeSkills : skills, { prompts: { listChanged: false }, completions: {}, resources: { listChanged: false } }, writes);
     const s = mcp.server;
     if (card) {   // older card addresses (cached tool lists in chat apps) get the current card too
       mcp.registerResource("table", CARD_URI, { mimeType: CARD_MIME }, async (uri) => ({ contents: [{ uri: uri.href, mimeType: CARD_MIME, text: card }] }));
@@ -200,14 +207,14 @@ export async function createApp(o: AppOptions) {
         async (uri, v) => { if (!/^\d+$/.test(String(v.n))) throw new ProtocolError(-32602, `No resource is served at ${uri.href}`); return { contents: [{ uri: uri.href, mimeType: CARD_MIME, text: card }] }; });
     }
     s.setRequestHandler("resources/list", async () => ({ resources: card ? [{ uri: CARD_URI, name: "Rent Manager table", mimeType: CARD_MIME }] : [] }));
-    const wtools = writes ? WRITE_TOOLS.filter((t) => !switchedOff(o.ctxFor(user!), String(t.name))) as unknown as Tool[] : [];
+    const wtools = writes ? WRITE_TOOLS.filter((t) => !switchedOff(cx(), String(t.name))) as unknown as Tool[] : [];
     s.setRequestHandler("tools/list", async () => ({ tools: [...tools, ...wtools, ...(o.guide ? [GUIDE_TOOL] : []), ...(o.feedback ? [FEEDBACK_TOOL] : [])].map((t) => (o.onCall ? withPurpose(t as Tool) : t)) }));
     const handleCall = async (req: { params: { name: string; arguments?: Json } }, ctx: unknown): Promise<Json> => {
       if (!user) return { content: [{ type: "text", text: "Not signed in." }], isError: true };
       if (req.params.name === GUIDE_TOOL.name && o.guide) return { content: [{ type: "text", text: o.guide(user, (req.params.arguments as Json | undefined)?.topic) }] } as never;
       if (req.params.name === FEEDBACK_TOOL.name && o.feedback) return sendFeedback(o.feedback, user, (req.params.arguments ?? {}) as Json) as never;
       try {
-        const ss = dev ? undefined : o.sessions;
+        const ss = dev ? undefined : o.sessions, sk = ss?.key(user, writes) ?? user;   // sk: the write door's own session when RM_WRITE_LOGIN is set
         const p = req.params as Json;
         // the SDK lifts the 2026-07-28 envelope and the retry's inputResponses out of params into ctx.mcpReq
         const mreq = (ctx as { mcpReq?: { envelope?: Json; inputResponses?: Record<string, unknown> } }).mcpReq;
@@ -226,15 +233,15 @@ export async function createApp(o: AppOptions) {
           return text(SIGN_IN_AGAIN);
         };
         if (ss) {
-          const r = await ss.ensure(user);
+          const r = await ss.ensure(sk);
           if (r === "invalid") return onInvalid() as never;
           if (r !== "ok") return renewalError(r) as never;
         }
         // form answers reach a write only from a client that declared it can show the form
-        const run = () => call(user, String(p.name), (p.arguments ?? {}) as Json, canElicitForm(mreq?.envelope) ? mreq?.inputResponses : undefined);
+        const run = () => call(user, String(p.name), (p.arguments ?? {}) as Json, writes, canElicitForm(mreq?.envelope) ? mreq?.inputResponses : undefined);
         let res = await run();
         if (ss && expired(res)) {   // the session lapsed anyway: renew once and retry once
-          const r = await ss.renew(user);
+          const r = await ss.renew(sk);
           if (r === "invalid") return onInvalid() as never;
           if (r !== "ok") return renewalError(r) as never;
           res = await run();
@@ -242,7 +249,7 @@ export async function createApp(o: AppOptions) {
         }
         // a write asks for its confirmation form: only a client that can show it gets it; nothing is sent before the answer
         if (writes && "inputRequests" in res && !canElicitForm(mreq?.envelope)) return text(NO_FORM) as never;
-        ss?.touch(user);
+        ss?.touch(sk);
         if (o.links && Array.isArray(res.content)) {
           const out = `${userDir(o.dataRoot, user)}/out`;
           const blocks = res.content as { type?: string; text?: string }[];
@@ -267,7 +274,7 @@ export async function createApp(o: AppOptions) {
       const env = (ctx as { mcpReq?: { envelope?: Json } }).mcpReq?.envelope;
       const ci = env?.["io.modelcontextprotocol/clientInfo"] as { name?: unknown; version?: unknown } | undefined;
       try {
-        o.onCall({ user: user ?? "", clientId: authInfo?.clientId, conn: authInfo?.extra?.conn as string | undefined, userAgent: authInfo?.extra?.ua as string | undefined,
+        o.onCall({ user: user ?? "", endpoint: write ? "/mcp-write" : "/mcp", clientId: authInfo?.clientId, conn: authInfo?.extra?.conn as string | undefined, userAgent: authInfo?.extra?.ua as string | undefined,
           client: ci ? { name: String(ci.name ?? "").slice(0, 80), version: String(ci.version ?? "").slice(0, 40) } : undefined,
           tool: String(req.params.name), args, purpose, secs: (Date.now() - t0) / 1000, runSecs: user ? ran.get(user) : undefined, result });
       } catch { /* the log never breaks an answer */ }
@@ -281,8 +288,8 @@ export async function createApp(o: AppOptions) {
       const typed = String(argument?.value ?? "").trim();
       if (!user || ref?.type !== "ref/prompt" || argument?.name !== "property" || typed.length < 2) return none;
       try {
-        if (o.sessions && !dev && (await o.sessions.ensure(user)) !== "ok") return none;
-        const r = await call(user, "resolve", { term: typed.slice(0, 60), kind: "property" });
+        if (o.sessions && !dev && (await o.sessions.ensure(o.sessions.key(user, writes))) !== "ok") return none;
+        const r = await call(user, "resolve", { term: typed.slice(0, 60), kind: "property" }, writes);
         return { completion: { values: completionNames(r), hasMore: false } };
       } catch { return none; }
     });
@@ -293,6 +300,7 @@ export async function createApp(o: AppOptions) {
     });
     return s;
   };
-  const handler: McpHttpHandler = createMcpHandler(factory as never);
-  return { handler, close: () => handler.close() };
+  const handler: McpHttpHandler = createMcpHandler(factory(false) as never);
+  const writeHandler: McpHttpHandler | undefined = o.write ? createMcpHandler(factory(true) as never) : undefined;
+  return { handler, writeHandler, close: async () => { await handler.close(); await writeHandler?.close(); } };
 }

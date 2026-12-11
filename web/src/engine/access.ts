@@ -2,7 +2,7 @@
 // basis "proven" = a real write succeeded or was refused naming the privilege; "expected" = from the privilege's name, not tried; "unknown" = no privilege known.
 import type { Ctx } from "./context.ts";
 
-type Flag = "IsEdit" | "IsAdd" | "IsOn";
+type Flag = "IsView" | "IsEdit" | "IsAdd" | "IsOn";
 type Action = { key: string; label: string; status: "available" | "planned" | "not offered"; need: { privilege: string; flag: Flag } | null; basis: "proven" | "expected" | "unknown"; note?: string; unproven?: true };
 const need = (privilege: string, flag: Flag) => ({ privilege, flag });
 export const ACTIONS: Action[] = [
@@ -23,8 +23,15 @@ export const ACTIONS: Action[] = [
   { key: "issue_edit", label: "edit a service issue", status: "planned", need: need("Issues", "IsEdit"), basis: "expected" },
   { key: "meter_reading_enter", label: "enter meter readings", status: "available", need: need("Metered utilities", "IsOn"), basis: "expected", unproven: true },
   { key: "meter_reading_correct", label: "correct a meter reading", status: "available", need: need("Change current read value and date", "IsOn"), basis: "expected", unproven: true },
-  // the API posts readings only through a workflow endpoint (/Utilities/PostUtilities), which this server never calls
-  { key: "post_utility_charges", label: "post utility charges", status: "not offered", need: need("Post utility information", "IsOn"), basis: "expected", note: "posting readings is done in the program (Services > Meter Readings), not by this server" },
+  // the login's privilege list has "Meter types" (View, Edit) and "Metered utilities" (On) (write_access, live 2026-12-11)
+  { key: "meter_types", label: "read meter types", status: "available", need: need("Meter types", "IsView"), basis: "expected" },
+  { key: "meter_add", label: "put a meter on a unit", status: "available", need: need("Metered utilities", "IsOn"), basis: "expected", unproven: true,
+    note: "probably also \"Change previous read value and date\" and \"Change meter type associated with a unit\" (admin screen: Utilities)" },
+  { key: "meter_type_setup", label: "set up an MU-Plus meter type (units, rate variables, rates, calculations, statement fields)", status: "available", need: need("Meter types", "IsEdit"), basis: "expected", unproven: true,
+    note: "a new rate variable, rate or row may need \"Meter types\": Add too; only the meter types in RM_WRITE_METER_TYPES" },
+  // post_utility_readings: one call of the workflow endpoint /Utilities/PostUtilities (money); a posting rollback is never offered
+  { key: "post_utility_charges", label: "post utility charges", status: "available", need: need("Post utility information", "IsOn"), basis: "expected", unproven: true,
+    note: "also \"Metered utilities\": On; that \"Customer transactions\": Add is needed too (the posting creates charges) is a GUESS; \"Posting Rollback\": the API answers an error without it although the posting is made (live 2026-12-11); only the utilities in RM_WRITE_UTILITIES" },
   // the API's privilege list (/Privileges, read live 2026-12-11) has no recurring charge privilege (only "Import Recurring Charges")
   { key: "recurring_charges", label: "recurring charges", status: "available", need: null, basis: "unknown", unproven: true,
     note: "the program's privilege is 'Recurring charges': Add / Edit (admin screen: Recurring Charges / Market Rent > Recurring charges); the API's privilege list has no such name, so it is learned by trying on the test property" },
@@ -39,10 +46,11 @@ export const ACTIONS: Action[] = [
 ];
 // held by the login but never used by this server, and risky (plus every Delete flag)
 const RISKY: [string, Flag][] = [["User defined fields", "IsAdd"], ["User defined fields", "IsEdit"], ["Post security deposit interest", "IsOn"], ["Rollback utility readings", "IsOn"]];
-const WORD: Record<string, string> = { IsEdit: "Edit", IsAdd: "Add", IsOn: "On", IsDelete: "Delete" };
+const WORD: Record<string, string> = { IsView: "View", IsEdit: "Edit", IsAdd: "Add", IsOn: "On", IsDelete: "Delete" };
 // Rent Manager's admin screen (Privileges) names, where they differ from the API's and are known
 const SCREEN: Record<string, string> = { customers: "Tenants / Prospects > Tenants", prospects: "Tenants / Prospects > Prospects", properties: "Properties / Units > Properties",
-  units: "Properties / Units > Units", issues: "Service Manager > Issues", "allow to credit customers": "Receivables > Allow to credit tenants", "customer transactions": "Receivables > Tenant transactions", "customer history / notes": "History > Tenant History / Notes" };
+  units: "Properties / Units > Units", issues: "Service Manager > Issues", "allow to credit customers": "Receivables > Allow to credit tenants", "customer transactions": "Receivables > Tenant transactions", "customer history / notes": "History > Tenant History / Notes",
+  "meter types": "Utilities > Meter types", "metered utilities": "Utilities > Metered utilities" };
 const screen = (p: string) => { const s = SCREEN[norm(p)] ?? (/ history \/ notes$/.test(norm(p)) ? `History > ${p.trim()}` : ""); return s ? ` (admin screen: ${s})` : ""; };
 
 type Priv = { Description?: string; PrivilegeCategoryID?: unknown } & Record<string, unknown>;

@@ -1544,6 +1544,14 @@ test("set_meter_reading: an unusual usage with allow_unusual: the form prints UN
   } finally { await c.close(); f.server.close(); }
 });
 
+test("set_meter_reading: a save that raises ConcurrencyID (as Rent Manager does on every save, live) is DONE, not ALSO CHANGED", async () => {
+  const f = await fakeRm(), { c, call } = await connect(f.url, UP, yes);
+  try {
+    f.mt.set = { ConcurrencyID: 99 };
+    assert.match(await reading(call, { id: 70, reading: 120 }), /^DONE: meter 70 .* current reading changed from '' to '120 on /);
+  } finally { await c.close(); f.server.close(); }
+});
+
 test("set_meter_reading: read-back failures: the server also changed PreviousReading (ALSO CHANGED), a posted reading appeared (POSTED); logged failed", async () => {
   const f = await fakeRm(), { c, call, R } = await connect(f.url, UP, yes);
   try {

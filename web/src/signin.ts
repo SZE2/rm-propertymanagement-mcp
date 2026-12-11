@@ -20,7 +20,7 @@ export interface SignInOptions {
   // `rejected` holds shared logins Rent Manager refused; shared with Sessions and kept until restart, so a wrong password in the
   // deployment's variables costs one failed Rent Manager login, not one per person (Rent Manager locks a user out after a few).
   audit?: (event: string, f: Record<string, unknown>) => void;   // the permanent sign-in log (usage.ts); never a password or code
-  emailLogin?: { loginFor: (email: string) => SharedLogin | undefined; send: (to: string, code: string) => void; rejected: Set<string> };
+  emailLogin?: { loginFor: (email: string) => SharedLogin | undefined; send: (to: string, code: string, write: boolean) => void; rejected: Set<string> };
 }
 
 type Authorized = Extract<ReturnType<OAuthHttp["checkAuthorize"]>, { kind: "ok" }>;
@@ -240,7 +240,7 @@ ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ""}
         if (!ids.includes(location)) return again("This login cannot use that location ID.");
       }
       const userId = this.o.store.upsertUser({ company, rmUserId, location, username });   // identity: company + Rent Manager user id + location
-      this.o.audit?.("signin", { via: "rentmanager", who: username, company, app: c.client.name, ip });
+      this.o.audit?.("signin", { via: "rentmanager", who: username, company, app: c.client.name, ip, ...(this.o.oauth.forWrite(fields.resource) ? { door: "write" } : {}) });
       this.o.store.setCred(userId, this.o.sealer.seal(userId, { username, password }));
       writeSessionToken(this.o.dataRoot, userId, token);
       this.o.onSignedIn?.(userId);
@@ -277,7 +277,7 @@ ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ""}
       const listed = !!el.loginFor(email), send = listed && !this.sendsPerEmail.over(email) && !this.sendsPerDay.over("all");
       if (send) {
         this.sendsPerEmail.add(email); this.sendsPerDay.add("all");
-        el.send(email, this.codes.issue(email));
+        el.send(email, this.codes.issue(email), this.o.oauth.forWrite(fields.resource));
       }
       this.o.audit?.("code_requested", { who: email, listed, sent: send, ip });
       return this.codeForm(fields, email);
@@ -292,7 +292,7 @@ ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ""}
       return again("Rent Manager could not be reached. Try again in a minute.");
     }
     const userId = this.o.store.upsertUser({ company: login.company, rmUserId: emailIdentity(email, login.name), location: "", username: email });
-    this.o.audit?.("signin", { via: "email", who: email, login: login.name, app: c.client.name, ip });
+    this.o.audit?.("signin", { via: "email", who: email, login: login.name, app: c.client.name, ip, ...(this.o.oauth.forWrite(fields.resource) ? { door: "write" } : {}) });
     // a marker only: Sessions renews with the login in the deployment's variables, so the password is never in the database
     this.o.store.setCred(userId, this.o.sealer.seal(userId, { username: `shared:${login.name}`, password: "" }));
     writeSessionToken(this.o.dataRoot, userId, token);

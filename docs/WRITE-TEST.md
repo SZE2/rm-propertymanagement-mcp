@@ -8,9 +8,11 @@ A limited test of changing Rent Manager data. Not released. It runs locally over
 RM_WRITE=1
 RM_WRITE_PROPERTIES=<PropertyID of the test property>[,<another>]
 ```
+`RM_WRITE_METER_TYPES=<MeterTypeID>[,<another>]` lets `set_meter_type` change those meter types (meter types are company-wide; empty = none).
+`RM_WRITE_UTILITIES=<UtilityID>[,<another>]` lets `post_utility_readings` post those utilities (with `RM_WRITE_MONEY=1`; empty = every posting refused).
 `RM_WRITE_UNPROVEN=1` also offers the actions marked unproven below (the supervised first test); without it they are not listed and refuse to run.
 
-**Before each live test:** `.env` must not keep `RM_WRITE_UNPROVEN`, `RM_WRITE_MONEY`, `RM_WRITE_CHARGE_TYPES` or any `RM_WRITE_MAX_*` line
+**Before each live test:** `.env` must not keep `RM_WRITE_UNPROVEN`, `RM_WRITE_MONEY`, `RM_WRITE_CHARGE_TYPES`, `RM_WRITE_METER_TYPES`, `RM_WRITE_UTILITIES` or any `RM_WRITE_MAX_*` line
 from an earlier test; add only what this test needs and remove it after.
 The Rent Manager user should have write access to the test property only. The server registers as `rentmanager-write-test`.
 
@@ -25,9 +27,12 @@ The Rent Manager user should have write access to the test property only. The se
 | `post_charge` | one charge to one tenant, dated today: charge type (name or id), amount, unit on one of the tenant's leases, optional one-line comment (up to 100 characters); see "Money" below | unproven and money: off unless `RM_WRITE_MONEY=1` and `RM_WRITE_UNPROVEN=1`; fake-verified only |
 | `credit_tenant` | one credit to one tenant, dated today: same arguments, limits, marker and checks as `post_charge`; see "Money" below | unproven and money: fake-verified only |
 | `set_recurring_charge` | one recurring charge (Frequency 1) of one tenant: `mode` add (a new row from the first day of a later month), amount (new amount) or end (a To date, today or later); see "Money" below | unproven and money: fake-verified only |
-| `set_meter_reading` | the current reading and its date of one utility meter (a row of `/UtilityMeterReadings`); see "Meters" below | unproven: fake-verified only (no meter exists live yet) |
+| `set_meter_reading` | the current reading and its date of one utility meter (a row of `/UtilityMeterReadings`); see "Meters" below | unproven: one reading written live 2026-12-11 (the read-back then flagged `ConcurrencyID`, which is no longer compared) |
+| `add_meter` | one meter on one unit of a listed property: utility (linked to that property), meter number (unique), meter type (explicit), previous reading and date; see "Meter setup" below | unproven: fake-verified only |
+| `set_meter_type` | one part of an MU-Plus meter type listed in `RM_WRITE_METER_TYPES`: units of measure, a new rate variable with its first dated rate, a new dated rate, a new calculation row (also inserted before `Post`), a new statement field, its comment (replaced, undoable), or with `edit` an existing calculation row, statement field or (before any posted reading) dated rate; see "Meter setup" below | unproven: adds (uom, comment, rate_variable, rate, calculation, statement_field) proven live 2026-12-11; edits and inserts fake-verified only |
 | `set_meter_readings` | 2 to 25 `set_meter_reading` changes with one form, through the same batch path as `set_custom_fields` | unproven: fake-verified only |
 | `post_charges` | 2 to 25 `post_charge` charges with one form that shows every charge and the total; the total is typed again; see "Money" below | unproven and money: fake-verified only |
+| `post_utility_readings` | one posting of the entered readings of one utility in `RM_WRITE_UTILITIES` at one property: `POST /Utilities/PostUtilities`, dated today, no invoices, no zero charges; see "Posting utility readings" below | unproven and money: fake-verified only |
 | `undo_last_write` | puts back the value the last logged `set_custom_field` / `set_unit_field` / `set_recurring_charge` amount or end write (or every row of a completely written `set_custom_fields` batch, in one form, newest first) replaced (`kind` and `id` together: that record's last write), through the same form (titled `Undo of the write made <time>`), only if the record still shows what that write left | verified live 2026-12-11 on custom fields |
 
 Undoable: a written custom field, unit field or meter reading change (a reading only when it had a value) whose old value passes the action's own check (a unit number the GET leaves out reads 0 and is put back as 0).
@@ -154,8 +159,7 @@ recurring charge POSTS CHARGES from its From date unless it is removed or ended 
 
 ## Meters (`meters`, `set_meter_reading`, `set_meter_readings`)
 A meter on a unit is one row of `/UtilityMeterReadings` (spec `UtilityMeterReadingModel`): utility, property, unit, meter number, meter
-type, previous and current reading with dates, billing month/year, approval fields. Creating a meter, posting readings (the API offers only
-the workflow endpoint `/Utilities/PostUtilities`), swaps, estimates and off-cycle readings are not done by this server: they are done in the
+type, previous and current reading with dates, billing month/year, approval fields. A meter is added with `add_meter` ("Meter setup" below). Posting readings is `post_utility_readings` (below); swaps, estimates and off-cycle readings are not done by this server: they are done in the
 program (Services > Meter Readings).
 - `meters` (read, listed whenever writes are on): `property` or `unit`; that scope's rows read with `fields` naming every scalar field.
   None: "a meter is set up in the program: Services > Meter Readings ...".
@@ -175,12 +179,153 @@ program (Services > Meter Readings).
   UNUSUAL line, the billing month/year and "The whole meter row is sent back as read (N fields)". A batch form shows these lines under each row.
 - Read-back: the whole row identical except the two fields and the server's stamps (`ALSO CHANGED: <fields>`), the reading and date as
   sent, and the number of posted readings of the unit and utility unchanged (`POSTED: ...`: the save must not have posted anything).
-  `ConcurrencyID` and the `ConsumptionRange*` fields are compared; if Rent Manager changes them on a save, the first live write will say so.
+  `ConcurrencyID` is sent back as read and never compared after a write (live 2026-12-11: Rent Manager raises it on every save; it was
+  reported as ALSO CHANGED on a correct reading). The same holds for units and recurring charges. The `ConsumptionRange*` fields are compared.
 - Child records: the meter is read with the saveable embeds `UtilityMeterLinkedReadings` and `UtilityReadingFileMap` (one object; null or
   `{}` = none). Any (or unreadable ones) refuses it before the form; after the write they must still be none. Unproven: no meter exists live.
 - Undo: only when the old reading had a value (putting back an empty reading is not proven).
 - `rm.ts` sends `POST /UtilityMeterReadings` only as one row with a positive `UtilityMeterReadingID` (a row without it would create a
   meter), keys from a fixed list of the model's scalar fields, scalar values only, and no query string (no `saveOptions`).
+
+## Meter setup (`meter_types`, `add_meter`, `set_meter_type`)
+Unproven (needs `RM_WRITE_UNPROVEN=1`). Meter types are company-wide, not on a property, so the property list cannot protect them: a meter
+type is writable only when its id is in `RM_WRITE_METER_TYPES` (comma list; empty or unset = every meter type write refused). The engine
+checks it before any action code (the type's `MeterTypeID` against that list, like `PropertyID` against `RM_WRITE_PROPERTIES`), and `rm.ts`
+checks it again from the path or the row. Rows are added, or edited one row at a time (`edit`); nothing is ever deleted.
+- `meter_types` (read, listed whenever writes are on; `id` optional): every type, Standard or MU-Plus. Standard: units, flat and minimum
+  charge, variables, calculation. MU-Plus: units, date range option, every rate variable with all its dated rates, calculation rows, statement
+  fields. Whole-list GETs of `/MeterTypes`, `/MeterTypesStandard`, `/MeterTypeStandardCalculations`, `/MeterTypeStandardVariables`, `/MeterTypesPlus`,
+  `/MeterTypePlusRateVariables` (embed `MeterTypePlusRates`), `/MeterTypePlusCalculations`, `/MeterTypePlusStatementFields`, `/UtilityTypes`, `/UtilityUnitOfMeasures`.
+- `add_meter` `{id (UnitID), utility, meter_number, meter_type, previous_reading, previous_date}`: `POST /UtilityMeterReadings` with ONE new row
+  of exactly `UtilityID, PropertyID, UnitID, MeterNumber, MeterTypeID, UseDefaultMeterType (false), PreviousReading, PreviousReadingDate`. The
+  unit's property must be in `RM_WRITE_PROPERTIES`; the utility must be linked to it (`/Utilities/{id}` embed `UtilityProperties`); the unit must
+  have no meter for that utility (the same meter again: `ALREADY WRITTEN`); the meter number (up to 30 letters, digits, spaces, `. _ / -`) must
+  not be used by any meter (compared without case). The property's default meter type cannot be read through the API, so the type is always
+  given and `UseDefaultMeterType` is false. Which keys Rent Manager requires for a new row is not known (no row exists live to copy). The
+  API has no DELETE for meter rows: the form says the meter cannot be removed. `rm.ts` sends a row without `UtilityMeterReadingID` only with
+  those keys, positive ids, a meter number, `UseDefaultMeterType` false, a reading of 0 or more and a `PropertyID` in `RM_WRITE_PROPERTIES`
+  (that the unit is on that property is checked by the engine's read, not by `rm.ts`). Read-back: the unit's one meter for the utility as sent.
+- `set_meter_type` `{id (MeterTypeID), part, ...}` on an MU-Plus type (a standard type is not found under `/MeterTypesPlus`). Every part reads
+  the type's rate variables (with their rates), calculation rows and statement fields first, shows them in the form, and after the write
+  requires every one of them unchanged (server stamps aside) and exactly the one new row (an edit: that row as sent, no new row): anything
+  else is `REMOVED` / `ALSO CHANGED` / `n new ...`.
+  Posted readings of the type (`/UtilityMeterReadingHistory` by `MeterTypeID`) refuse every part except a NEW `rate` and `comment`; an empty answer may also mean
+  the login cannot read history, and the form says so.
+  - `uom` `{utility_type, uom}` (names or ids): `POST /MeterTypesPlus` with the type's whole row as read (scalar fields, stamps never sent)
+    and `UtilityTypeID`, `DefaultUoM`, `BillingUoM` set (read and billed in the same unit; the unit must belong to the utility type in
+    `/UtilityTypeUnitOfMeasures`). `DefaultUoM`/`BillingUoM` hold `UtilityUnitOfMeasureID`s (`/UtilityUnitOfMeasureConversions` pairs those ids).
+    Only on a type with no units set and no child rows (whether children survive the row being sent back is not proven).
+  - `rate_variable` `{variable, date, rate, low_income_rate?, description?}`: `POST /MeterTypesPlus/{id}/MeterTypePlusRateVariables` with
+    `[{Name, MeterTypeID, MeterTypePlusRates: [{Date, StandardRate, LowIncomeRate?, Description?}]}]`. Name: a letter, then letters,
+    digits or `_`, up to 30, not `C` or `Post`, not used by a variable or a result (without case).
+  - `rate` `{variable, date, rate, ...}`: `POST /MeterTypePlusRateVariables/{variableId}/MeterTypePlusRates` (the spec's sub-resource of a rate
+    variable) with ONE new row `[{MeterTypePlusRateVariableID, Date, StandardRate, LowIncomeRate?, Description?}]`; nothing existing is sent,
+    so nothing existing can be overwritten. The variable is one the engine's own read found on this (listed) type. Refused: a date before the variable's latest rate, a date that has a
+    rate already (the help's "enter rate changes in the last row"; to correct it use `edit`), a date on or before the last posted reading of the type.
+    With `edit` (the rate's `MeterTypePlusRateID` or its date) and any of `rate`, `low_income_rate`, `description`, `date`: the SAME route with
+    ONE row: the rate as read from `GET /MeterTypePlusRates/{id}` (`MeterTypePlusRateID`, `MeterTypePlusRateVariableID`, `Date`, `StandardRate`,
+    `LowIncomeRate`, `Description` and the stamps `CreateUserID`, `CreateDate`, `UpdateUserID`, `UpdateDate`, `ConcurrencyID`) with only the
+    changed keys different, null keys left out. Why the stamps: a rate posted without `UpdateDate` was refused live (below). Only while the type
+    has NO posted readings (after that, billed history must stay explainable: add a new dated row). A date another rate of the variable has is refused.
+  - `calculation` `{result, expression, order?, round?, rounding?, description?}`: `POST /MeterTypesPlus/{id}/MeterTypePlusCalculations` with
+    `[{VariableName, Calculation, SortOrder, Round?, RoundingMethod?, Description?, MeterTypeID}]`. The
+    expression may hold numbers, `C`, `+ - * /`, parentheses, `Rate('name')` / `RateBlend('name')` of an existing rate variable (single
+    quotes, as the help says) and the results of earlier rows; nothing else. A result name equal to a rate variable's name ignoring case is
+    refused (Rent Manager's own rule is not known); the message names the variable. The last row is `Post` (the posted amount); no row goes after it.
+    Position: `order`, or by default the end (with a `Post` row: the free slot just below `Post`, else `Post`'s own). An occupied position is an
+    INSERT: the rows from there up to the next gap move up by one first, the highest first, each its own one-row edit (its `SortOrder`), then
+    the new row is added; one form lists every step, confirmed all or none, written in order like a batch, each step re-planned right before its
+    write and read back; the first failure stops the rest. A stop half-way leaves a gap, and the same call again continues (a free slot is
+    filled without moving anything). Every row is checked again in the new order (Post last, each expression naming only earlier results).
+    With `edit` (the row's `MeterTypePlusCalculationID` or result name) and any of `expression`, `round`, `rounding`, `description`, `order`:
+    the same route with ONE row, the row as read (`MeterTypePlusCalculationID`, `MeterTypeID`, `VariableName`, `Calculation`, `Round`,
+    `RoundingMethod`, `Description`, `SortOrder`; the model has no stamps or `ConcurrencyID`), null keys left out, only the changed keys
+    different. `order` with `edit` moves the row only to a FREE position (a swap would need a duplicate or a temporary slot: move the other one
+    away first). Every row is checked again in the new order. A result name longer than 20 characters is refused up front (live: a
+    22-character name was saved cut to 20; the API's model information gives no lengths). The result name is not changed (later rows and statement fields refer to it by
+    name): refused, add a row with the new name instead.
+  - `statement_field` `{value, title?, description?, order?}`: `POST /MeterTypesPlus/{id}/MeterTypePlusStatementFields` with
+    `[{Description, Title, Value, SortOrder, MeterTypeID}]`. That `Value` names a result to print is a guess from the help's columns
+    (left Description, centred Title, right Value); the first live statement shows it. A `Title` equal to a rate variable's name ignoring
+    case is refused up front (live: Rent Manager answered HTTP 500 "Unspecified Error"); the message suggests a category prefix. Default
+    position: after the last line. With `edit` (the `MeterTypePlusStatementFieldID` or the title) and any of `title`, `description`, `value`
+    (an existing result), `order`: ONE row as read with the changes. Positions: live 2026-12-11 Rent Manager renumbered the lines ITSELF
+    when a line was added at a position (the lines numbered from there up to the line count moved up one; a line numbered above the count
+    did not, so two lines ended on one number), so the tool sends only the one line with the wanted `SortOrder`, also to a taken position
+    (moves included); the form says the others are renumbered by Rent Manager. The read-back compares the other lines' content and their
+    order among themselves (not their numbers), checks an added line sits just before the line that held the first position at or after
+    the one sent and an edited line holds the number sent (how Rent Manager makes room for a move is not seen live), reports `ORDER UNCLEAR` when two lines share a number, and the reply lists the lines in their order now. Two lines already on
+    one number: refused before the form (fix it in the program). A move is not undone. Lengths of `Title`, `Description` and a rate
+    variable's name are not known (the model gives none; the longest stored whole live: a 49-character title, a 14-character variable name).
+    Calculation rows keep the step-by-step insert (Post moved up first): both live inserts put Post at the count + 1, outside any range
+    Rent Manager would renumber, so whether it also renumbers calculation rows (an insert in the middle could then move rows twice) is not
+    proven.
+  - `comment` `{comment}`: the type's `Comments` (e.g. the links where the rates are published; up to 1000 characters, line breaks
+    allowed, `''` clears), the whole row sent back as read like `uom`, and it may replace a comment (form Now/New; `undo_last_write` puts the
+    old one back). Allowed with child rows present and after posting: the form lists the rows, and after the write the row and every child
+    row must read the same (that a whole-row save keeps the children is not proven: run it live on a type with rows and see).
+  - Edits: that Rent Manager treats a row sent with its own id on these routes as an UPDATE of that row is a guess (the spec has no separate
+    update route; the same POST lists are documented as multi-row saves). If it adds a copy instead, the read-back reports `n new ...` and
+    the reply is an ERROR; this server cannot delete the copy (remove it in the program). `undo_last_write` puts back a single edited row
+    (the old values of the arguments given; not when an old value was empty, e.g. no rounding) only while the row still reads as the edit
+    left it. An insert (several steps) and an added row are not undone. A rate variable is not renamed (posting the variable row has an unknown
+    effect on its rates, and with its rates was refused live); rename it in the program.
+  - Rates take up to 5 decimals (the model's `StandardRate` is a decimal; the help names no limit) and are compared to 5 decimals after.
+  - `rm.ts`: `POST /MeterTypesPlus` and `POST /MeterTypesPlus/{id}/<MeterTypePlusRateVariables|MeterTypePlusCalculations|MeterTypePlusStatementFields>`
+    only for a type in `RM_WRITE_METER_TYPES`, one row of that model's own keys (`MeterTypeID` the path's), a calculation or statement field
+    new or with its own positive id, a rate variable only new (no id) with exactly its one first rate. `POST /MeterTypePlusRateVariables/{id}/MeterTypePlusRates`: one row of `MeterTypePlusRateVariableID`
+    (the path's, if sent), `Date`, `StandardRate` (a number), `LowIncomeRate`, `Description` and no `MeterTypePlusRateID`; or an existing rate
+    with its positive `MeterTypePlusRateID`, the path's `MeterTypePlusRateVariableID` and all five stamps. That path names no
+    meter type, so `rm.ts` cannot re-check `RM_WRITE_METER_TYPES` there: the engine's read is the check. `/MeterTypePlusRates` and
+    `/MeterTypesStandard` are not listed.
+  - Live 2026-12-11 (one listed test type, no meters, no posted readings): `uom`, `comment` (the whole-row saves kept the child rows),
+    `rate_variable` (5 decimals kept) and three `calculation` rows proven. Posting an EXISTING variable with its rates as read (with their
+    `ConcurrencyID`) plus a new one was refused by Rent Manager: HTTP 500 "The update date is not set. The class may not have been properly
+    loaded before attempting to save it."; nothing changed (read back). Then proven the same day on that type: `rate` (one new row under
+    the variable via `/MeterTypePlusRateVariables/{id}/MeterTypePlusRates`), a NEGATIVE rate accepted (a credit line), ten `calculation` rows
+    (nine charges and `Post`, their sum), seven `statement_field` rows. A statement field titled like a rate variable ignoring case ("Supply" vs
+    variable `supply`) was refused, HTTP 500 "Unspecified Error" (now refused up front). Edits and inserts: not yet run live.
+- Not built: deleting anything; renaming a rate variable or a result; editing the type row beyond units and comment; MU-Plus "Fixed Rates"; standard types (their calculation and flat or
+  minimum charge sit on two different records, the type row being a whole-row write: left to the program); master meters (posting is `post_utility_readings`).
+
+## Posting utility readings (`post_utility_readings`)
+Money and unproven (`RM_WRITE_MONEY=1`, `RM_WRITE_UNPROVEN=1`) and `RM_WRITE_UTILITIES`. Arguments: `property`, `utility`, optional `units`
+(1 to 25 UnitIDs; default every unit of the property with a current reading newer than its previous one for the utility), optional `memo`
+(one line, up to 60 characters).
+- Body (PROVEN: `GET /APIInformation/ModelInformation?name=PostUtilityModel`; the endpoint is a workflow endpoint returning a `Posting`, no
+  save options exposed, so no query string): ONE object, sent once and never retried:
+  `{PropertyIDs:[p], UtilityIDs:[u], UnitIDs:[...], PostDate:"<today>T00:00:00", UseCurrentReadingDate:false, PostZeroCharge:false,
+  CreateInvoice:false, PostMoveOutReadingsOnly:false, Memo:"<memo> [MCP test <marker>]"}`. `Comment` is not sent (the help: the invoice's
+  comment; no invoice is made). Where `Memo` lands is not known: live 2026-12-11 the charge's comment was empty (the help: "transaction memo").
+- Refused before the form: utility not in `RM_WRITE_UTILITIES` or not linked to the property; a utility read through a source utility, or
+  one another utility reads through (they post together); no reading to post; more than 25 units; a listed unit without a meter for the
+  utility, with two, or without a newer current reading; a meter pending, in approval, linked to a service issue or not a standard reading;
+  a unit without a current tenant (what Rent Manager does with a vacant unit is not known); a lease that began or ended in the reading
+  period (who is charged then is not known); a meter type that cannot be previewed exactly; an expected charge of 0 or less; a total above
+  `RM_WRITE_MAX_TOTAL` (default 1000).
+- Preview (`web/src/engine/muplus.ts`, exact fractions): MU-Plus types only, date range `DayAfterPreviousReadThroughCurrentRead`, no minimum
+  charge, not per day, read and billed in one unit, the meter not low income and with its own type (the property's default type cannot be
+  read). Rows in order, each unrounded unless it rounds; `C`, numbers, + - * / ( ), earlier results, `Rate('x')` (the latest rate on or
+  before the current reading date), `RateBlend('x')` (each day of the period at its rate, days before the first rate count 0: seen live),
+  `Round` with `Nearest`, an exact half away from zero (live: a 500 kWh preview with four rows ending exactly on a half cent matched Rent
+  Manager's amount only this way). `Post` must come out in whole cents. Anything else: "Rent Manager computes the amount", refused.
+- The form: one line per unit (unit, tenant, previous -> current, consumption, expected charge), the total, the fixed options, units with a
+  new reading left out (live 2026-12-11: `UnitIDs` limits the posting, a unit left out was not posted; the read-back still checks) and "This server cannot roll a posting back; that is
+  done in Rent Manager." The person types the total again.
+- Read-back (snapshot taken right before the write): the PostingID from the answer (or the new history rows); the new rows of
+  `/UtilityMeterReadingHistory` for the utility must be exactly one per unit in scope, each naming a charge, the previewed tenant
+  (`AccountID`) and the previewed amount; each tenant has exactly one new charge dated today with that id and the balance moved by it; each
+  meter's previous reading is now the old current one. A unit posted outside the scope is `ALSO POSTED`; an amount one cent off is
+  "POSTED, BUT the amount differs from the preview" with both numbers. `/UtilityReadingsHistories` is read and its new rows counted
+  (what it holds is not proven). No posted reading read back is "nothing posted" only when the meters, each tenant's charges dated today
+  and balances are unchanged too and the answer named no posting; otherwise "POSTED (probably), BUT the posted readings could not be read".
+  An error answer whose read-back matches the preview exactly is DONE with a line `POSTED, although Rent Manager answered HTTP <s> (an error):
+  "<UserMessage>"`, logged `written` (live 2026-12-11: HTTP 500 "Required privilege: Posting Rollback." and the posting made in full).
+  An error answer proven to have left nothing (that check) does not block a corrected try; a posting that may have landed does. No answer: not retried; the same things are read and reported. The marker (property, utility, each meter's
+  id, reading and date) is logged: the same readings are never proposed again.
+- `rm.ts`: `POST /Utilities/PostUtilities` only as one object of the model's keys: one PropertyID in `RM_WRITE_PROPERTIES`, one UtilityID in
+  `RM_WRITE_UTILITIES`, 1 to 25 distinct UnitIDs, a PostDate, the four flags exactly false, Memo/Comment text; no query string.
+- Never: a rollback (`Postings/RollbackPosting`, `PartialUtilityChargeRollback`), invoices, zero charges. Corrections are done in Rent Manager.
 
 ## Collection-level writes (`set_unit_field`)
 Rent Manager has no per-unit route to change a unit: only `POST /Units` with a list. A row without `UnitID` CREATES a unit (the
