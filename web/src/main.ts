@@ -16,7 +16,7 @@ import { Links, resolveDownload } from "./links.ts";
 import { companyGuide } from "./guide.ts";
 import { homePage } from "./home.ts";
 import { parseEmailLogins, parseEmailIdentity, resendMailer } from "./email_login.ts";
-import { Logs, RmUse, resultShape, LOG_KINDS, MONTH_RE, type LogKind } from "./usage.ts";
+import { Logs, RmUse, resultShape, checkLogSize, LOG_KINDS, MONTH_RE, type LogKind } from "./usage.ts";
 import { logMask } from "./engine/registry.ts";
 import { VERSION } from "./engine/server.ts";
 import { makeCtx, type Ctx } from "./engine/context.ts";
@@ -39,7 +39,8 @@ if (!/^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(origin) && !(host === "127.0.0.1" 
 const dataRoot = env.RM_WEB_DATA ?? path.join(ROOT, "out", "web");            // per-user folders: ephemeral disk
 const stateDir = env.RM_WEB_STATE ?? path.join(ROOT, "out", "web-state");     // oauth.db: the persistent volume
 const guidesDir = env.RM_WEB_GUIDES ?? path.join(path.dirname(stateDir), "guides");   // company guides: the volume, never the repo
-const logs = new Logs(env.RM_WEB_LOGS ?? path.join(path.dirname(stateDir), "logs"));   // usage + sign-in logs: the volume, kept
+const LOG_ALERT_MB = Number(env.RM_WEB_LOG_ALERT_MB ?? 1024), LOG_MAX_MB = Number(env.RM_WEB_LOG_MAX_MB ?? 3072);
+const logs = new Logs(env.RM_WEB_LOGS ?? path.join(path.dirname(stateDir), "logs"), LOG_MAX_MB);   // usage + sign-in logs: the volume, kept
 const audit = (event: string, f: Record<string, unknown>) => logs.write("audit", { event, ...f });
 const rmUse = new RmUse();
 const store = new OAuthStore(path.join(stateDir, "oauth.db"));
@@ -90,7 +91,7 @@ const ctxFor = (user: string): Ctx => {
 // Sign-in by emailed code (RM_SHARED_<NAME>_EMAILS): read once here, like every setting; a change needs a redeploy.
 // RM_WEB_MAIL_URL: tests only (a fake mail API).
 const emailLogins = parseEmailLogins(env);
-const mail = emailLogins && resendMailer(env.RESEND_API_KEY!, env.MAIL_FROM!, env.RM_WEB_MAIL_URL || undefined);
+const mail = env.RESEND_API_KEY && env.MAIL_FROM ? resendMailer(env.RESEND_API_KEY, env.MAIL_FROM, env.RM_WEB_MAIL_URL || undefined) : undefined;
 const emailLogin = emailLogins && { loginFor: (e: string) => emailLogins.get(e), rejected: new Set<string>(),
   send: (to: string, code: string) => void mail!(to, `Your sign-in code: ${code}`,
     `Your code to connect the Rent Manager (read-only) assistant at ${origin}: ${code}\n\nIt works for 10 minutes. If you did not ask for it, ignore this email.`) };
@@ -124,7 +125,15 @@ const app = await createApp({
 });
 // A user whose last grant ended: their stored login is already cleared by the store; drop their context, delete the folder.
 store.onUserGone = (ids) => { for (const id of ids) { sessions.forget(id); ctxs.delete(id); rmSync(userDir(dataRoot, id), { recursive: true, force: true }); } };
-const sweeper = setInterval(() => store.sweep(), 10 * 60_000); sweeper.unref();
+// The operator (RM_WEB_ADMIN_EMAIL, by mail when mail is set up; always in the server log and the sign-in log) hears once when the
+// logs pass RM_WEB_LOG_ALERT_MB. Never the chat users: it is not theirs to act on.
+const logSize = () => checkLogSize(logs, LOG_ALERT_MB, LOG_MAX_MB, (m) => {
+  console.error(`logs: ${m}`);
+  audit("log_size_alert", { mb: Math.round(logs.recount() / 2 ** 20) });
+  if (mail && env.RM_WEB_ADMIN_EMAIL) void mail(env.RM_WEB_ADMIN_EMAIL, "Rent Manager MCP: usage logs need attention", `${m}\n\nServer: ${origin}`);
+});
+logSize();
+const sweeper = setInterval(() => { store.sweep(); logSize(); }, 10 * 60_000); sweeper.unref();
 // An email removed from its list, or moved to another login, loses its connections now (refresh tokens live 90 days).
 for (const u of store.emailUsers()) {
   const id = parseEmailIdentity(u.rmUserId), l = id && emailLogins?.get(id.email);

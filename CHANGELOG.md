@@ -10,6 +10,7 @@ On 2026-10-19 the public git history was reset to start at 0.10.0-beta. The entr
 ## [0.23.0-beta] - 2026-12-11
 
 - Added (hosted): permanent usage and sign-in logs on the volume, one file per month, read at `/admin/logs` with the admin token. Each tool call records who, the connection and app, the tool and its (masked) arguments, the outcome and shape of the answer (never the answer), and the Rent Manager calls it made. Every tool takes an optional `purpose` (what the user asked, in a few words) that goes only to the log. See docs/HOSTING.md, "Usage logs".
+- Added (hosted): log size guard. Past 1 GB the operator is told once (email to `RM_WEB_ADMIN_EMAIL`, the server log and the audit log); at 3 GB the usage log stops growing so the volume keeps room for the sign-in database. Both sizes are settings.
 
 ## [0.22.0-beta] - 2026-12-10
 

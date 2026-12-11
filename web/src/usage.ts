@@ -3,7 +3,7 @@
 //                        the shape of the answer (never the answer itself), and the Rent Manager calls it made.
 //   audit-YYYY-MM.jsonl  sign-in and access events (codes requested, sign-ins, refusals, revocations).
 // Writing never throws: a full disk must not stop an answer.
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export type LogKind = "usage" | "audit";
@@ -11,17 +11,32 @@ export const LOG_KINDS: LogKind[] = ["usage", "audit"];
 export const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 export class Logs {
-  private dir: string;
+  readonly dir: string;
   readonly off: boolean;
-  constructor(dir: string) { this.dir = dir; this.off = ["off", "0", "false"].includes(dir.trim().toLowerCase()); }   // RM_WEB_LOGS=off
+  private maxBytes: number;
+  private bytes = 0;
+  /** maxMb: the usage log stops growing there (the volume also holds the sign-in database); the small audit log never stops. */
+  constructor(dir: string, maxMb = 3072) {
+    this.dir = dir; this.off = ["off", "0", "false"].includes(dir.trim().toLowerCase());   // RM_WEB_LOGS=off
+    this.maxBytes = maxMb * 2 ** 20;
+    this.recount();
+  }
+  /** Bytes in all log files now (also after the operator deleted old months). */
+  recount(): number {
+    let n = 0;
+    try { for (const f of readdirSync(this.dir)) if (f.endsWith(".jsonl")) n += statSync(path.join(this.dir, f)).size; } catch { /* no folder yet */ }
+    return (this.bytes = n);
+  }
+  get full() { return this.bytes >= this.maxBytes; }
   private file(kind: LogKind, month: string) { return path.join(this.dir, `${kind}-${month}.jsonl`); }
 
   write(kind: LogKind, rec: Record<string, unknown>) {
-    if (this.off) return;
+    if (this.off || (kind === "usage" && this.full)) return;
     try {
-      const ts = new Date().toISOString();
+      const ts = new Date().toISOString(), line = JSON.stringify({ ts, ...rec }) + "\n";
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-      appendFileSync(this.file(kind, ts.slice(0, 7)), JSON.stringify({ ts, ...rec }) + "\n", { mode: 0o600 });
+      appendFileSync(this.file(kind, ts.slice(0, 7)), line, { mode: 0o600 });
+      this.bytes += Buffer.byteLength(line);
     } catch { /* never raises */ }
   }
 
@@ -61,4 +76,18 @@ export class RmUse {
     this.m.set(user, s);
   }
   take(user: string) { const s = this.m.get(user) ?? { calls: 0, ms: 0, errors: 0, rateLimited: 0 }; this.m.delete(user); return s; }
+}
+
+/** Tells the operator once when the logs pass alertMb (a marker file remembers it across restarts; it is removed again when old
+ *  months are deleted, so the next crossing is told too). Returns the message when it was sent now. */
+export function checkLogSize(logs: Logs, alertMb: number, maxMb: number, notify: (message: string) => void): string | null {
+  if (logs.off) return null;
+  const mb = logs.recount() / 2 ** 20, marker = path.join(logs.dir, ".size-alert-sent");
+  if (mb < alertMb) { try { unlinkSync(marker); } catch { /* none */ } return null; }
+  if (existsSync(marker)) return null;
+  const message = `The usage logs hold ${Math.round(mb)} MB (alert at ${alertMb} MB). At ${maxMb} MB the usage log stops growing, to keep room ` +
+    `for the sign-in database on the same volume; the sign-in log continues. Download old months from /admin/logs and delete them from ${logs.dir}.`;
+  try { mkdirSync(logs.dir, { recursive: true, mode: 0o700 }); writeFileSync(marker, new Date().toISOString(), { mode: 0o600 }); } catch { /* still tell */ }
+  notify(message);
+  return message;
 }

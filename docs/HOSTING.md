@@ -42,6 +42,8 @@ Set these as **secrets** in your host. Never put them in the repo or the image.
 | `RESEND_API_KEY`, `MAIL_FROM` | with the above | A sending-only Resend API key, and the sender (`Name <address>` on a domain verified in Resend). |
 | `RM_COMPANY` | no | Pre-fills the company code on the sign-in page. |
 | `RM_WEB_ADMIN_TOKEN` | no | 32+ random characters. Turns on `/admin/feedback`, `/admin/users` and `/admin/logs` (send `Authorization: Bearer <token>`). Without it those pages do not exist. |
+| `RM_WEB_ADMIN_EMAIL` | no | Where the server writes to you when the logs need attention (needs `RESEND_API_KEY` and `MAIL_FROM`). |
+| `RM_WEB_LOG_ALERT_MB`, `RM_WEB_LOG_MAX_MB` | no | Log size alert (default 1024) and the size where the usage log stops growing (default 3072). |
 | `RM_WEB_GUIDES` | no | Folder of company guides (default `/data/guides`). See WEB.md, "Company guides". |
 | `RM_WEB_MAX_CALLS` | no | Tool calls running at once (default 6; each user's calls run one at a time). Lower it on a small container. |
 | `RM_WEB_CALL_TIMEOUT_MS` | no | After this many milliseconds a call answers "did not answer" (default 300000). |
@@ -95,6 +97,10 @@ well under 100 MB a year.
   and tenant names are not, so the log falls under your data policy.
 - **audit**: sign-in events: codes requested (listed or not, sent or not), wrong codes, sign-ins, refused logins, revocations,
   with the address. Never a code or a password.
+- Size: checked at start and every 10 minutes. Past `RM_WEB_LOG_ALERT_MB` (1 GB) you are told once: by email to
+  `RM_WEB_ADMIN_EMAIL`, and always in the server log and the audit log (again only after old months were deleted and the logs grew
+  back). At `RM_WEB_LOG_MAX_MB` (3 GB) the usage log stops growing, so the volume keeps room for the sign-in database; the audit log
+  continues. Chat users are never told.
 - Read them: `curl -H "Authorization: Bearer <RM_WEB_ADMIN_TOKEN>" "https://<server>/admin/logs?kind=usage&month=2026-12&who=<email>"`
   (`kind=audit` for the sign-in log; `who` is optional). Feedback sent from a chat is logged as a `send_feedback` call with its
   `feedbackId`, so each report leads to the calls of its connection.
