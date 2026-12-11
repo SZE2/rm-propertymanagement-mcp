@@ -8,6 +8,7 @@ RUN cd web && npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY concepts.json report_keywords.json ./
 COPY recipes recipes
 COPY skills skills
+COPY skills-write skills-write
 # API structure only (controllers, models, enums, report definitions); checked for company and tenant data before it ships
 COPY spec spec
 COPY web/src web/src

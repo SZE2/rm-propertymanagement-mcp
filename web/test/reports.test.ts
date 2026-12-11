@@ -5,10 +5,9 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { WEB } from "./helpers.ts";
+import { WEB, makeSpecCtx } from "./helpers.ts";
 import { startFakeRm } from "./fake_rm.ts";
 import { parseJson, dumps, type Cell, type Dict } from "../src/engine/py.ts";
-import { makeCtx } from "../src/engine/context.ts";
 import { buildReportParams, reportBy, tListReports, tReportInfo, tRunReport } from "../src/engine/reports.ts";
 import { tReportPdf } from "../src/engine/pdf.ts";
 import { ToolError } from "../src/engine/errors.ts";
@@ -19,7 +18,7 @@ const golden = (f: string) => parseJson(readFileSync(path.join(WEB, "test/golden
 const errT = async (f: () => unknown): Promise<Cell> => { try { return (await f()) as Cell; } catch (e) { if (e instanceof ToolError) return ["ERR", e.name === "NotRun" ? "NotRun" : "ToolError", e.message]; throw e; } };
 
 test("reports match the recorded answers", { skip: !existsSync(path.join(ROOT, "spec/index.json")) && "no spec/" }, async () => {
-  const offline = () => makeCtx({ root: ROOT, dataDir: mkdtempSync(path.join(tmpdir(), "rmr-")), hosted: true, now: NOW });
+  const offline = () => makeSpecCtx({ root: ROOT, dataDir: mkdtempSync(path.join(tmpdir(), "rmr-")), hosted: true, now: NOW });
   for (const [c, want] of golden("t_list_reports.json")) { const a = c as Cell[]; assert.equal(dumps(await errT(() => tListReports(offline(), (a[0] as string) ?? "", a[1] === undefined ? 20 : Number(a[1])))), dumps(want)); }
   for (const [c, want] of golden("t_report_info.json")) assert.equal(dumps(await errT(() => tReportInfo(offline(), (c as Cell[])[0]))), dumps(want), dumps(c));
   for (const [c, want] of golden("build_report_params.json")) {
@@ -29,7 +28,7 @@ test("reports match the recorded answers", { skip: !existsSync(path.join(ROOT, "
   const { server, url } = await startFakeRm();
   try {
     const rm = new RmClient({ baseUrl: url, allow: /^\/.*$/, ratePerSec: 1000 });
-    const ctx = makeCtx({ root: ROOT, dataDir: mkdtempSync(path.join(tmpdir(), "rmr-")), hosted: true, now: NOW,
+    const ctx = makeSpecCtx({ root: ROOT, dataDir: mkdtempSync(path.join(tmpdir(), "rmr-")), hosted: true, now: NOW,
       rmGet: async (p, q, o) => { const r = await rm.get(p, "t", { params: q, timeoutMs: o.timeoutMs, text: true }); return { status: r.status, headers: r.headers, text: r.body as string }; } });
     for (const [c, want] of golden("t_run_report.json")) {
       const [rid, kw] = (c as Dict).get("args") as [string, Dict];
@@ -37,7 +36,7 @@ test("reports match the recorded answers", { skip: !existsSync(path.join(ROOT, "
       const got = await errT(async () => (await tRunReport(ctx, rid, o)).replace(/\(\d+\.\ds,/g, "(<T>s,").replaceAll(ctx.outDir, "<OUT>").replace(/\d{8}-\d{6}(-\d+)?/g, "<STAMP>"));
       assert.equal(dumps(got), dumps(want), dumps(c));
     }
-    const pctx = makeCtx({ root: ROOT, dataDir: mkdtempSync(path.join(tmpdir(), "rmr-")), hosted: true, now: NOW, rmBase: url,
+    const pctx = makeSpecCtx({ root: ROOT, dataDir: mkdtempSync(path.join(tmpdir(), "rmr-")), hosted: true, now: NOW, rmBase: url,
       rmGet: async (p, q, o) => { const r = await rm.get(p, "t", { params: q, timeoutMs: o.timeoutMs, text: !o.bytes, bytes: o.bytes, rawQuery: o.rawQuery });
         return o.bytes ? { status: r.status, headers: r.headers, text: "", bytes: r.body as Uint8Array } : { status: r.status, headers: r.headers, text: r.body as string }; } });
     for (const [c, want] of golden("t_report_pdf.json")) {

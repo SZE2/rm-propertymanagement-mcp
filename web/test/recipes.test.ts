@@ -5,16 +5,15 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { WEB } from "./helpers.ts";
+import { WEB, makeSpecCtx } from "./helpers.ts";
 import { parseJson, dumps, type Cell, type Dict } from "../src/engine/py.ts";
-import { makeCtx } from "../src/engine/context.ts";
 import * as RC from "../src/engine/recipes.ts";
 import { ToolError } from "../src/engine/errors.ts";
 import { tRunRecipe } from "../src/engine/recipe_run.ts";
 import { startFakeRm } from "./fake_rm.ts";
 import { RmClient } from "../src/rm.ts";
 
-const ROOT = path.join(WEB, ".."), ctx = () => makeCtx({ root: ROOT, dataDir: mkdtempSync(path.join(tmpdir(), "rmc-")), hosted: true, now: () => new Date("2026-03-31T12:00:00") });
+const ROOT = path.join(WEB, ".."), ctx = () => makeSpecCtx({ root: ROOT, dataDir: mkdtempSync(path.join(tmpdir(), "rmc-")), hosted: true, now: () => new Date("2026-03-31T12:00:00") });
 const golden = (f: string) => parseJson(readFileSync(path.join(WEB, "test/golden", f), "utf8")) as [Cell[], Cell][];
 const errT = (f: () => unknown): Cell => { try { return f() as Cell; } catch (e) { if (e instanceof ToolError) return ["ERR", e.name === "NotRun" ? "NotRun" : "ToolError", e.message]; throw e; } };
 const plain = (v: Cell): any => v instanceof Map ? Object.fromEntries([...v].map(([k, x]) => [k, plain(x)])) : Array.isArray(v) ? v.map(plain) : typeof v === "bigint" ? Number(v) : v;
@@ -36,7 +35,7 @@ test("run_recipe matches the recorded answers (fake Rent Manager, one user conte
   const { server, url } = await startFakeRm();
   try {
     const rm = new RmClient({ baseUrl: url, allow: /^\/.*$/, ratePerSec: 1000 });
-    const c = makeCtx({ root: ROOT, dataDir: mkdtempSync(path.join(tmpdir(), "rmc-")), hosted: true, now: () => new Date("2026-03-31T12:00:00"), rmBase: url,
+    const c = makeSpecCtx({ root: ROOT, dataDir: mkdtempSync(path.join(tmpdir(), "rmc-")), hosted: true, now: () => new Date("2026-03-31T12:00:00"), rmBase: url,
       rmGet: async (p, q, o) => { const r = await rm.get(p, "t", { params: q, timeoutMs: o.timeoutMs, text: !o.bytes, bytes: o.bytes, rawQuery: o.rawQuery });
         return o.bytes ? { status: r.status, headers: r.headers, text: "", bytes: r.body as Uint8Array } : { status: r.status, headers: r.headers, text: r.body as string }; } });
     for (const [cs, want] of golden("r_run.json") as unknown as [Dict, Cell][]) {

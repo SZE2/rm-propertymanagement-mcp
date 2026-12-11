@@ -6,5 +6,5 @@ import { localCtx, rootFromArgs } from "./local.ts";
 import { buildServer, loadSkillCatalog } from "./engine/server.ts";
 
 const root = rootFromArgs(), ctx = localCtx(root);
-const mcp = buildServer(() => ctx, await loadSkillCatalog(root, false, ctx.env));
+const mcp = buildServer(() => ctx, await loadSkillCatalog(root, false, ctx.env, !!ctx.rmWrite), {}, !!ctx.rmWrite);
 await mcp.connect(new StdioServerTransport());

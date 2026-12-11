@@ -105,6 +105,26 @@ well under 100 MB a year.
   (`kind=audit` for the sign-in log; `who` is optional). Feedback sent from a chat is logged as a `send_feedback` call with its
   `feedbackId`, so each report leads to the calls of its connection.
 
+### Hosted write beta (a separate service, a test)
+The write test ([WRITE-TEST.md](WRITE-TEST.md)) can run on its **own** service, next to the read-only one (its own volume, domain,
+`RM_WEB_KEY` and saved logins; never turn it on for the production service). Without `RM_WRITE=1` the server is exactly the
+read-only one. With it, clients show it as "Rent Manager (write beta)", version `<version>-write-beta`.
+
+| Variable | What it is |
+|---|---|
+| `RM_WRITE` | `1` turns the write tools on for this service. |
+| `RM_WRITE_PROPERTIES` | PropertyIDs that may be changed, comma-separated. Empty: every write is refused. Keep it to a test property. |
+| `RM_WRITE_EMAILS` | Optional: only people signed in by email with one of these addresses get the write tools; everyone else gets the read-only server. Unset: every signed-in user. |
+| `RM_WRITE_LOCATION` | Optional: the Rent Manager location (id) that write users without their own location (email sign-in) read and write in. Set it when the PropertyIDs above belong to a location other than the login's default. |
+
+- Each change is confirmed by the person in a form (MCP elicitation, revision 2026-07-28). An app that cannot show the form gets
+  "NOT WRITTEN" and nothing is sent.
+- The write log (undo, "never send the same charge twice") is kept per user on the volume, `/data/write/u/<id>/write_log.jsonl`,
+  each line with the signed-in email or username (`RM_WEB_WRITE_LOGS` moves it).
+- Leave `RM_WRITE_MONEY`, `RM_WRITE_UNPROVEN`, `RM_WRITE_CHARGE_TYPES` and `RM_WRITE_MAX_*` unset on a hosted service: money and
+  actions not yet proven live stay off. The write log is per user, so on a shared login one person's sent charge does not block
+  another's.
+
 ## 6. Connect a chat app
 Give users the URL `<RM_WEB_PUBLIC_URL>/mcp`.
 - **claude.ai** (also the Claude phone app): Settings > Connectors > Add custom connector > paste the URL > Connect, then sign in

@@ -7,7 +7,7 @@ You are reading this because the user asked you to set this project up (for exam
 ## Rules for you (always)
 1. **Never ask for, accept or repeat the Rent Manager password in chat.** If the user pastes one, tell them to change it in Rent Manager, and do not use it. The user types it into the hidden prompt of `node web/src/setup.ts` in their own terminal (or hand-edits `.env`). You only confirm that login worked.
 2. Never print or echo the contents of `.env` or `.token_cache.json`.
-3. Read-only: do not add tools or code that change Rent Manager.
+3. **This branch (`write-beta`) is the WRITE TEST, not the public read-only server.** Writes are off unless `.env` has `RM_WRITE=1`, and are limited to the properties in `RM_WRITE_PROPERTIES`. Rules for adding a write are in `docs/WRITE-TEST.md`: every write path is listed by hand in `web/src/rm.ts` `WRITE_PATHS`, is validated first, and is confirmed by a person in a form. Never add an argument that lets the model confirm its own write. Never merge this branch into `main` or `ts/only` and never push it.
 4. Ask the user before you edit any file outside this folder (Claude Desktop config) and before you file a GitHub issue.
 5. No company names, tenant names, property names, emails, phone numbers or dollar amounts in anything you publish (issues, commits).
 
@@ -96,4 +96,4 @@ Follow the MCP's own instructions: prefer `find_recipe` -> `run_recipe`, then bu
 
 ## Developing this repo
 Developer notes (tests, gate, privacy scan, public-tree builder): `docs/DEVELOPING.md`.
-Do not change the read-only guarantee: GET only (plus the single login POST).
+With `RM_WRITE` unset this branch must behave exactly like the read-only server: GET only (plus the single login POST). `web/test/write.test.ts` proves it.

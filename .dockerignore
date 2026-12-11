@@ -4,6 +4,7 @@
 !report_keywords.json
 !recipes/
 !skills/
+!skills-write/
 !spec/
 !web/package.json
 !web/package-lock.json

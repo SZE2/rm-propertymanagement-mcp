@@ -1,6 +1,6 @@
 // Calls in one process: one at a time per user (as each user's own engine process did), at most `max` at once, "busy" beyond
 // that, and a slow call answered "timeout" keeps its slot until it really ends.
-import { test } from "node:test";
+import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { CallLimiter } from "../src/app.ts";
 
@@ -19,7 +19,9 @@ test("per-user order, global cap, timeout keeps the slot", async () => {
   assert.equal(await l.run("u3", job("c2", 5)), "c2");   // slots are free again
 });
 
-test("a call that never ends does not lock its user out: one queued behind it answers timeout and never runs; later ones run", async () => {
+test("a call that never ends does not lock its user out: one queued behind it answers timeout and never runs; later ones run", async (t) => {
+  mock.timers.enable({ apis: ["Date"] });   // frozen clock: both calls get the same deadline (a 1 ms gap between them made the second one run)
+  t.after(() => mock.timers.reset());
   const l = new CallLimiter(4, 50);
   let ran = false;
   const [a, b] = await Promise.all([l.run("u", () => new Promise(() => {})), l.run("u", async () => { ran = true; return "x"; })]);

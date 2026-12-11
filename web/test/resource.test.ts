@@ -4,14 +4,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { WEB } from "./helpers.ts";
+import { WEB, makeSpecCtx } from "./helpers.ts";
 import { parseJson, dumps, type Cell } from "../src/engine/py.ts";
-import { makeCtx } from "../src/engine/context.ts";
 import { findResource, normalizeIn, validate } from "../src/engine/resource.ts";
 import { ToolError } from "../src/engine/errors.ts";
 
 const ROOT = path.join(WEB, "..");
-const ctx = makeCtx({ root: ROOT, hosted: true, now: () => new Date(2026, 2, 31, 12) });
+const ctx = makeSpecCtx({ root: ROOT, hosted: true, now: () => new Date(2026, 2, 31, 12) });
 const golden = (f: string) => parseJson(readFileSync(path.join(WEB, "test/golden", f), "utf8")) as [Cell[], Cell][];
 const errT = (f: () => unknown): unknown => { try { return f(); } catch (e) { if (e instanceof ToolError) return ["ERR", e.name === "NotRun" ? "NotRun" : "ToolError", e.message]; throw e; } };
 

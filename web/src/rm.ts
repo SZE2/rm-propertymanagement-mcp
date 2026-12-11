@@ -1,6 +1,6 @@
-// The ONLY module allowed to talk to Rent Manager (docs/WEB.md "Read-only"). It exposes exactly two calls:
-// get(path) for documented GET reads on the allowlist, and login() = POST /Authentication/AuthorizeUser.
-// There is no method parameter, no raw URL and no request body anywhere else, so no caller can write.
+// The ONLY module allowed to talk to Rent Manager (docs/WEB.md "Read-only"). It exposes get(path) for documented GET reads on the
+// allowlist, login() = POST /Authentication/AuthorizeUser, and (branch write/udf, off unless the client is built with writes: true)
+// write() for the few hand-listed paths in WRITE_PATHS. No raw URL anywhere else.
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -15,6 +15,39 @@ const SEG = "(?:\\d+|\\(\\d+(?:,\\d+)*\\))";   // an id or an id list "(1,2)"
 // Method names that read like actions are refused even when documented as GET (belt and braces; the engine needs none).
 const ACTION = /^(?:Generate|Prepare|Clone|Replace|Merge|Print|Send|Run|Process|Post|Void|Reverse|Approve|Import|Apply|Calculate|Execute|Save|Delete|Create|Update|Close|Download|Get)(?=[A-Z]|$)|Next[A-Za-z]*Number/;
 const ACTION_OK = /^(?:Create|Update|Close|Delete)(?:Web)?User$/;   // the related user record (who created/updated/closed it)
+
+// Every write this server can send, written by hand ("METHOD /path"). Never derive this from the API structure (HasPost).
+export const WRITE_PATHS: RegExp[] = [/^POST \/(?:Tenants|Units|Properties|Prospects)\/\d+\/UserDefinedValues$/,
+  /^POST \/Units\/\d+\/MarketRent$/,
+  /^POST \/(?:Tenants|Units|Properties|Prospects)\/\d+\/HistoryNotes$/,
+  /^POST \/Units$/,
+  /^POST \/Tenants\/\d+\/Charges$/,
+  /^POST \/Tenants\/\d+\/Credits$/,
+  /^POST \/Tenants\/\d+\/RecurringCharges$/,
+  /^POST \/UtilityMeterReadings$/];
+// UnitModel's scalar fields (spec/models/UnitModel.json) without the server-maintained CreateDate, CreateUserID, UpdateDate, UpdateUserID and
+// the server-set IsVacant, LastSuccessfulOnlineListingsPosting: the only keys a POST /Units row may carry (it replaces the whole row)
+export const UNIT_KEYS = ["UnitID", "PropertyID", "Name", "Comment", "UnitTypeID", "SquareFootage", "FloorID", "MaxOccupancy", "Bedrooms", "Bathrooms", "Length", "Width",
+  "Amps", "IsPullThrough", "IsCannotBeAddedToNewTransactions", "SortOrder", "IsLicensed", "InspectionTemplateID", "ColorID", "SiteGroupID", "SupportedRVSlideOut", "IsAsset",
+  "STRMarketingDescription", "FeedTypeID", "OnlineListingsUsage", "MetaTag"];
+const posInt = (x: unknown) => Number.isInteger(x) && (x as number) > 0;
+const scalar = (v: unknown) => typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v));
+// The only keys a new charge may carry (spec/models/ChargeModel.json): no ChargeID/ID (that would edit a posted charge), no Allocations, no AccountType/Reference/JobID.
+// AccountID is the tenant (the engine adds it; it must be the tenant in the path). A new credit takes the same keys (spec/models/CreditModel.json has each;
+// no CreditID/ID, no Allocations/Preallocations).
+export const CHARGE_KEYS = ["AccountID", "ChargeTypeID", "Amount", "TransactionDate", "Comment", "UnitID", "PropertyID"];
+// RecurringChargeModel's scalar fields (spec/models/RecurringChargeModel.json) without the server's CreateDate, CreateUserID, UpdateDate, UpdateUserID:
+// the only keys a POST /Tenants/{id}/RecurringCharges row may carry (no CreditAllocations, RecurringChargeExceptions or other nested models)
+export const RC_KEYS = ["RecurringChargeID", "EntityType", "EntityKeyID", "UnitID", "Frequency", "ChargeTypeID", "Amount", "OriginalAmount", "AmountPerSquareFoot", "Comment",
+  "FromDate", "ToDate", "IsCalculated", "Calculation", "CamRecurringChargeID", "SortOrder", "TenantID", "UnitTypeID", "PropertyID", "MetaTag"];
+
+// UtilityMeterReadingModel's scalar fields (spec/models/UtilityMeterReadingModel.json lines 4-47, 63) without the server's CreateDate, CreateUserID, UpdateDate,
+// UpdateUserID: the only keys a POST /UtilityMeterReadings row may carry (it replaces the row; a row without UtilityMeterReadingID would create a meter)
+export const METER_KEYS = ["UtilityMeterReadingID", "UtilityID", "MeterTypeID", "UseDefaultMeterType", "PropertyID", "UnitID", "MeterNumber", "Route", "IsLowIncome", "ClassCode",
+  "CurrentReading", "CurrentReadingDate", "PreviousReading", "PreviousReadingDate", "BillingMonth", "BillingYear", "RZone", "Other", "Other2", "Other3", "Other4", "Other5", "Comments",
+  "ReadingType", "UtilityReadingFileMapID", "ReadingUoM", "ServiceManagerIssueID", "IsPending", "ReadingDueDate", "ExceptionReasonID", "ApprovalStatus", "ConditionalApproverNote",
+  "FinalApproverNote", "ReviewerUserID", "ConditionalApproverUserID", "FinalApproverUserID", "ConsumptionRange", "ConsumptionRangeThemeColorID", "ConsumptionRangeHex",
+  "SiteClassification", "ConcurrencyID", "MetaTag"];
 
 interface Method { Name: string; HasGet: boolean; HasSingleGet: boolean; HasMultiGet: boolean; HasGetAll: boolean; IDIsParameter: boolean; IsWorkflowEndpoint?: boolean }
 
@@ -46,7 +79,7 @@ export function buildAllowlist(methodsDir: string): RegExp {
 export const COMPANY_RE = /^[A-Za-z0-9-]{1,63}$/;
 export type RmFor = (company: string) => RmClient;
 
-export interface RmOptions { baseUrl: string; allow: RegExp; timeoutMs?: number; ratePerSec?: number; fetchImpl?: typeof fetch }
+export interface RmOptions { baseUrl: string; allow: RegExp; writes?: boolean; timeoutMs?: number; ratePerSec?: number; fetchImpl?: typeof fetch }
 export interface RmResponse { status: number; headers: Headers; body: unknown }
 export type GetOpts = { params?: Record<string, unknown>; location?: string; timeoutMs?: number; text?: boolean; bytes?: boolean; rawQuery?: string; checkedPrivileges?: boolean };
 
@@ -56,7 +89,7 @@ export class RmClient {
   private rate: { remaining: string | null; reset: string | null } = { remaining: null, reset: null };   // last x-ratelimit-* seen
   constructor(o: RmOptions) {
     if (!/^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(o.baseUrl)) throw new RmError("bad Rent Manager base URL");
-    this.o = { timeoutMs: 90_000, ratePerSec: 7, fetchImpl: fetch, ...o };
+    this.o = { timeoutMs: 90_000, ratePerSec: 7, fetchImpl: fetch, writes: false, ...o };
   }
 
   /** True when the path is a documented GET read (no query string). */
@@ -90,7 +123,35 @@ export class RmClient {
     }
   }
 
-  /** The single non-GET call. Returns the session token. The password is never put in an error, log or return value. */
+  /** One listed write (WRITE_PATHS), only when this client was built with writes: true. Never retried: a repeat could write twice. */
+  async write(method: "POST", p: string, token: string, body: unknown, opts: { location?: string } = {}): Promise<{ status: number; text: string }> {
+    // POST /Units creates a unit for a row without UnitID: only one whole row naming an existing unit, of known unit fields, may leave
+    const u = Array.isArray(body) && body.length === 1 ? body[0] : null;
+    if (p === "/Units" && !(u && typeof u === "object" && !Array.isArray(u) && posInt(u.UnitID) && posInt(u.PropertyID) && posInt(u.UnitTypeID) && typeof u.Name === "string" && u.Name.trim()
+      && Object.entries(u).every(([k, v]) => UNIT_KEYS.includes(k) && scalar(v))))
+      throw new RmError("POST /Units is sent only as one row of an existing unit: a positive UnitID, its Name, PropertyID and UnitTypeID, only known unit fields, no nested or empty values; nothing was sent");
+    const row = (keys: string[]) => !!u && typeof u === "object" && !Array.isArray(u) && Object.entries(u).every(([k, v]) => keys.includes(k) && scalar(v)) && typeof u.Amount === "number" && Number.isFinite(u.Amount);
+    const ch = /^\/Tenants\/(\d+)\/(Charges|Credits)$/.exec(p);   // money: one new charge or credit of this tenant, a positive amount, nothing else
+    if (ch && !(row(CHARGE_KEYS) && u.AccountID === Number(ch[1]) && posInt(u.ChargeTypeID) && u.Amount > 0))
+      throw new RmError(`POST ${p} is sent only as one new ${ch[2] === "Charges" ? "charge" : "credit"} of that tenant: AccountID ${ch[1]}, a ChargeTypeID, an Amount above 0, only ${CHARGE_KEYS.join(", ")}, no nested values; nothing was sent`);
+    const rc = /^\/Tenants\/(\d+)\/RecurringCharges$/.exec(p);   // money: one Frequency 1 row of this tenant, nothing nested
+    if (rc && !(row(RC_KEYS) && u.Amount >= 0 && u.Frequency === 1 && posInt(u.ChargeTypeID) && [undefined, Number(rc[1])].includes(u.EntityKeyID) && [undefined, Number(rc[1])].includes(u.TenantID)
+      && [undefined, "Tenant"].includes(u.EntityType)))
+      throw new RmError(`POST ${p} is sent only as one recurring charge row of that tenant: EntityKeyID ${rc[1]}, Frequency 1, a ChargeTypeID, an Amount of 0 or more, only ${RC_KEYS.join(", ")}, no nested values; nothing was sent`);
+    // one existing meter row, known scalar keys only; the path pattern allows no query string (no saveOptions)
+    if (p === "/UtilityMeterReadings" && !(u && typeof u === "object" && !Array.isArray(u) && posInt(u.UtilityMeterReadingID) && Object.entries(u).every(([k, v]) => METER_KEYS.includes(k) && scalar(v))))
+      throw new RmError("POST /UtilityMeterReadings is sent only as one row of an existing meter: a positive UtilityMeterReadingID, only known meter reading fields, no nested or empty values; nothing was sent");
+    const headers: Record<string, string> = { "x-rm12api-apitoken": token, "content-type": "application/json" };
+    if (opts.location) {
+      if (!/^\d{1,9}$/.test(opts.location)) throw new RmError("bad location id");
+      headers["x-rm12api-locationid"] = opts.location;
+    }
+    const r = await this.send(method, this.o.baseUrl + p, headers, JSON.stringify(body));
+    if (r.status === 401) throw new SessionExpired();
+    return { status: r.status, text: (await r.text()).replace(/^\uFEFF/, "") };
+  }
+
+  /** The login POST. Returns the session token. The password is never put in an error, log or return value. */
   async login(username: string, password: string): Promise<string> {
     const r = await this.send("POST", this.o.baseUrl + LOGIN_PATH, { "content-type": "application/json" },
       JSON.stringify({ UserName: username, Password: password }));
@@ -103,9 +164,11 @@ export class RmClient {
     throw new RmError(`Rent Manager sign-in failed (HTTP ${r.status})`);
   }
 
-  // The one place a request leaves this server. Only GET and the login POST can reach it (see get/login).
+  // The one place a request leaves this server. Only GET, the login POST and listed writes can reach it (see get/login/write).
   private async send(method: "GET" | "POST", url: string, headers: Record<string, string>, body?: string, timeoutMs?: number): Promise<Response> {
-    if (method === "POST" && url !== this.o.baseUrl + LOGIN_PATH) throw new RmError("read-only: only the login may POST");
+    const p = url.slice(this.o.baseUrl.length);
+    if (method !== "GET" && p !== LOGIN_PATH && !(this.o.writes && WRITE_PATHS.some((re) => re.test(`${method} ${p}`))))
+      throw new RmError(`read-only: ${method} ${p.split("?")[0]} is not an allowed write`);
     const now = Date.now(), wait = this.next - now;
     this.next = Math.max(now, this.next) + 1000 / this.o.ratePerSec;
     if (wait > 0) await sleep(wait);

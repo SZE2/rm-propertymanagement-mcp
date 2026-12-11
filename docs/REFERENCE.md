@@ -28,6 +28,7 @@ The server also serves step-by-step guides for common Rent Manager workflows as 
 - Clients that support the extension call `skills/list` and `skills/get`. Every client can read a file with `resources/read` on `skill://<name>/<file>`, for example `skill://report-parameters-and-basis/SKILL.md`. Clients such as Hermes expose this as a `read_resource` tool.
 - The guide URIs are listed at the end of the server instructions and appear in tool replies (concept pointers, `list_reports`). `resources/list` stays empty.
 - Generic skills ship in `skills/`. Skills for your own installation go in `local/skills/` (never published); a public skill wins a name clash.
+- Write skills (workflows for the write tools, e.g. `write-basics`) live in `skills-write/` and are loaded only when writes are on (`loadSkillCatalog(..., write=true)`, stdio with `RM_WRITE=1`); a read-only server lists none of them. The hosted server does not switch them on yet.
 - Add a private skill: create `local/skills/<name>/SKILL.md` that starts with flat frontmatter, then the guide:
   ```
   ---

@@ -12,6 +12,7 @@ import { writeChargeTypes } from "./engine/charges.ts";
 import { loadRecipes } from "./engine/recipes.ts";
 import { reportBy } from "./engine/reports.ts";
 import { findResource, validate } from "./engine/resource.ts";
+import { writeAccess } from "./engine/access.ts";
 
 /** A network error with its cause (Node's fetch says only "fetch failed"); never includes a token or password. */
 export const why = (e: unknown) => { const err = e as Error & { cause?: { code?: string; message?: string } }; return [err.message, err.cause?.code ?? err.cause?.message].filter(Boolean).join(": "); };
@@ -109,6 +110,12 @@ export async function doctor(root: string, out: (s: string) => void = console.lo
     } catch (e) { bad++; line(false, `recipe ${r.name}: ${(e as Error).message}`); }
   }
   line(bad === 0, `recipes: ${recs.length} loaded, ${bad} invalid against this API spec${bad ? " (the other tools and recipes still work: note the recipe names for a bug report and continue only if the user agrees)" : ""}`);
+  if (env.RM_WRITE === "1") {   // a missing privilege is a WARN, never a FAIL: the read-only tools still work
+    out("\nWrite test: what this login may change");
+    const a = await writeAccess(ctx);
+    for (const l of a.lines) l.available ? line(l.state === "OK" ? true : null, l.text) : out(`  ${l.text}`);
+    for (const [h, xs] of [["To enable in Rent Manager:", a.enable], ["More than this server needs (consider turning off):", a.extra]] as const) if (xs.length) out(`${h}\n${xs.map((s) => `  - ${s}`).join("\n")}`);
+  }
   return finish();
 }
 

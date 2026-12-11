@@ -67,7 +67,7 @@ export function localClient(root: string, env = loadEnv(root), allow?: RegExp) {
   const company = env.RM_COMPANY ?? "";
   const baseUrl = env.RM_BASE_URL || `https://${company}.api.rentmanager.com`;
   if (!allow) { try { allow = buildAllowlist(path.join(root, "spec", "methods")); } catch { allow = /^\/[^?#]*$/; } }   // without the API structure every GET path (still GET only)
-  const rm = new RmClient({ baseUrl, allow, ratePerSec: Number(env.RM_RATE || 7), timeoutMs: Number(env.RM_TIMEOUT || 90) * 1000 });
+  const rm = new RmClient({ baseUrl, allow, writes: env.RM_WRITE === "1", ratePerSec: Number(env.RM_RATE || 7), timeoutMs: Number(env.RM_TIMEOUT || 90) * 1000 });
   const session = new LocalSession(rm, env, path.join(root, ".token_cache.json"));
   /** GET with the cached token; one re-login and one retry when the session expired. The default location is RM_LOCATION. */
   const get: NonNullable<Ctx["rmGet"]> = async (p, params, o) => {
@@ -79,11 +79,17 @@ export function localClient(root: string, env = loadEnv(root), allow?: RegExp) {
     if (r.status < 400) session.touch();
     return o.bytes ? { status: r.status, headers: r.headers, text: "", bytes: r.body as Uint8Array } : { status: r.status, headers: r.headers, text: r.body as string };
   };
-  return { rm, company, baseUrl, session, get };
+  /** One listed write as this user. A 401 means nothing was written, so one re-login and one more try is safe. */
+  const write: NonNullable<Ctx["rmWrite"]> = async (p, body) => {
+    const o = { location: env.RM_LOCATION || undefined };
+    try { return await rm.write("POST", p, await session.token(), body, o); }
+    catch (e) { if (!(e instanceof SessionExpired)) throw e; return rm.write("POST", p, await session.token(true), body, o); }
+  };
+  return { rm, company, baseUrl, session, get, write };
 }
 
 /** The local user context: .env login, GET allowlist from the API structure, the default location from RM_LOCATION. */
 export function localCtx(root: string, env = loadEnv(root)): Ctx {
-  const { baseUrl, get } = localClient(root, env);
-  return makeCtx({ root, dataDir: root, hosted: false, env, rmBase: baseUrl, now: () => new Date(), rmGet: get });
+  const { baseUrl, get, write } = localClient(root, env);
+  return makeCtx({ root, dataDir: root, hosted: false, env, rmBase: baseUrl, now: () => new Date(), rmGet: get, rmWrite: env.RM_WRITE === "1" ? write : undefined });
 }

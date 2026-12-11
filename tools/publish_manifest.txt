@@ -20,6 +20,8 @@ docs/HERMES.md
 recipes/*.json
 report_keywords.json
 skills/*
+skills-write/*
+docs/WRITE-TEST.md
 tools/publish_manifest.txt
 CHANGELOG.md
 AGENTS.md

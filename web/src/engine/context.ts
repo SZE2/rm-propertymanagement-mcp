@@ -18,6 +18,9 @@ export type Ctx = {
   /** One GET to Rent Manager as this user (read-only, allowlisted, throttled), body as text. Missing = no Rent Manager access. */
   rmGet?: (path: string, params: Record<string, string>, o: { timeoutMs?: number; location?: string; bytes?: boolean; rawQuery?: string }) =>
     Promise<{ status: number; headers: Headers; text: string; bytes?: Uint8Array }>;
+  /** One listed write (rm.ts WRITE_PATHS) as this user, in the user's default location. Missing = writes are off (the default). */
+  rmWrite?: (path: string, body: unknown) => Promise<{ status: number; text: string }>;
+  writeLog?: { dir: string; who: string };   // hosted: the write log's folder (the volume, per user) and who is signed in; locally local/
   rmBase?: string;         // the Rent Manager base URL (a PDF link Rent Manager returns is fetched only from this host)
   fileCheck?: (url: string) => URL;   // tests only: which signed file links may be fetched (default: https *.rentmanager.com)
   location?: string;       // this call's location (the tool's location argument), else the user's default
@@ -37,7 +40,7 @@ export function envInt(env: NodeJS.ProcessEnv, name: string, dflt: number): numb
 /** How a person runs the local commands (from the project folder); every message uses these. */
 export const CMD = { setup: "node web/src/setup.ts", doctor: "node web/src/doctor.ts" };
 
-export function makeCtx(o: { root: string; dataDir?: string; hosted?: boolean; env?: NodeJS.ProcessEnv; now?: () => Date; rmGet?: Ctx["rmGet"]; rmBase?: string; userLocation?: string }): Ctx {
+export function makeCtx(o: { root: string; dataDir?: string; hosted?: boolean; env?: NodeJS.ProcessEnv; now?: () => Date; rmGet?: Ctx["rmGet"]; rmWrite?: Ctx["rmWrite"]; writeLog?: Ctx["writeLog"]; rmBase?: string; userLocation?: string }): Ctx {
   const env = o.env ?? {}, hosted = Boolean(o.hosted), dataDir = o.dataDir ?? o.root, maxRows = envInt(env, "RM_MAX_ROWS", 5000);
   const dm = (env.RM_DELIVERY ?? "auto").trim().toLowerCase();
   return {
@@ -47,7 +50,7 @@ export function makeCtx(o: { root: string; dataDir?: string; hosted?: boolean; e
     bigRows: envInt(env, "RM_BIG_ROWS", 1000), sampleRows: envInt(env, "RM_SAMPLE_ROWS", 10),
     maxRows, maxRowsHard: Math.max(maxRows, envInt(env, "RM_MAX_ROWS_HARD", 20000)),
     fanoutBudget: /^\s*[+-]?\d+\s*$/.test(env.RM_FANOUT_BUDGET ?? "") ? parseInt(env.RM_FANOUT_BUDGET!, 10) : 50,
-    now: o.now ?? (() => new Date()), rmGet: o.rmGet, rmBase: o.rmBase, userLocation: o.userLocation ?? env.RM_LOCATION, fanout: { ids: new Set(), t0: 0 },
+    now: o.now ?? (() => new Date()), rmGet: o.rmGet, rmWrite: o.rmWrite, writeLog: o.writeLog, rmBase: o.rmBase, userLocation: o.userLocation ?? env.RM_LOCATION, fanout: { ids: new Set(), t0: 0 },
     cache: { props: new Map(), units: new Map(), aliasesRebuilt: false, paramsShown: new Map() },
   };
 }

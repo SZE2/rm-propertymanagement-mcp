@@ -1,5 +1,7 @@
 # RM PropertyManagement MCP (unofficial)
 
+> **WRITE BETA branch (`write-beta`). Testing only.** This branch can also *change* Rent Manager data, but only when you switch it on (`RM_WRITE=1`) and only on the properties you list (`RM_WRITE_PROPERTIES`). A person confirms every change in a form; the AI cannot confirm for itself. Money actions are off unless you switch them on separately. Without `RM_WRITE=1` it behaves exactly like the read-only version on `main`. Use a test property first. Details and limits: [docs/WRITE-TEST.md](docs/WRITE-TEST.md).
+
 Ask your AI assistant questions about your **Rent Manager** data and get live answers:
 
 > "Who is behind on rent at Oak Court?" - "Which units are vacant?" - "Make a PDF rent roll for these three properties." - "Find the lease PDF for unit 204 and check the rent."

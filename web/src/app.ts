@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import type { Ctx } from "./engine/context.ts";
 import { toolList, toolsCall } from "./engine/registry.ts";
 import { buildServer, loadSkillCatalog } from "./engine/server.ts";
+import { WRITE_TOOLS, switchedOff, writeCall } from "./engine/write.ts";
 import type { Sessions, Renewal } from "./session.ts";
 import { resolveDownload, type Links } from "./links.ts";
 import { GUIDE_TOOL } from "./guide.ts";
@@ -26,6 +27,7 @@ export interface AppOptions {
   feedback?: (userId: string, f: { kind: string; tool: string; summary: string; details: string }) => string;   // returns the reply text
   onCall?: (e: CallEvent) => void;   // every tool call, after it answered: the hosted usage log (never throws into the call)
   onRunStart?: (userId: string) => void;   // an engine run starts (after any queue): the usage log resets its Rent Manager counter
+  write?: boolean;          // the service has RM_WRITE=1: users whose context can write get the write tools, guides and name
 }
 /** One answered tool call, for the usage log. `args` is what the engine got; `purpose` the optional words the AI added. */
 export interface CallEvent {
@@ -100,6 +102,15 @@ export function embedFiles(files: string[], outDir: string, uriFor: (abs: string
   return blocks;
 }
 
+/** A confirmation form is asked for only on 2026-07-28 requests whose client declares form elicitation (a bare elicitation: {} counts). */
+function canElicitForm(meta: Json | undefined): boolean {
+  if (!meta || typeof meta["io.modelcontextprotocol/protocolVersion"] !== "string") return false;
+  const e = (meta["io.modelcontextprotocol/clientCapabilities"] as { elicitation?: { form?: unknown; url?: unknown } } | undefined)?.elicitation;
+  return !!e && (!!e.form || !e.url);
+}
+const NO_FORM = "NOT WRITTEN: this app cannot show the confirmation form this server needs before any change to Rent Manager, so nothing was sent. " +
+  "Make the change in Rent Manager, or use an app that supports MCP forms (elicitation).";
+
 /** URL-mode elicitation is offered only on 2026-07-28 requests whose client declares elicitation.url. */
 function canElicitUrl(meta: Json | undefined): boolean {
   if (!meta || typeof meta["io.modelcontextprotocol/protocolVersion"] !== "string") return false;
@@ -154,6 +165,7 @@ export class CallLimiter {
 
 export async function createApp(o: AppOptions) {
   const skills = await loadSkillCatalog(o.root, true, {});   // the shipped guides only: never a folder's private local/skills
+  const writeSkills = o.write ? await loadSkillCatalog(o.root, true, {}, true) : skills;   // + skills-write/, only for users who can write
   const catalog = o.ctxFor("");
   // the card is optional: without its built file the tools carry no _meta and nothing else changes
   const cardFile = path.join(o.root, "web", "src", "cards", "dist", "table-v3.html");
@@ -162,11 +174,13 @@ export async function createApp(o: AppOptions) {
   const tools = card ? engineTools.map((t) => (CARD_TOOLS.has(t.name) ? { ...t, _meta: { ...t._meta, ui: { resourceUri: CARD_URI }, "ui/resourceUri": CARD_URI } } : t)) : engineTools;
   const limiter = new CallLimiter(o.maxCalls, o.callTimeoutMs);
   const ran = new Map<string, number>();   // per user: how long the latest engine run took (each user's calls run one at a time)
-  const call = async (user: string, name: string, args: Json): Promise<Json> => {
+  const isWrite = (name: string) => WRITE_TOOLS.some((t) => t.name === name);
+  const call = async (user: string, name: string, args: Json, responses?: Record<string, unknown>): Promise<Json> => {
     const r = await limiter.run(user, async () => {
       o.onRunStart?.(user);
-      const t = Date.now();
-      try { return await toolsCall(o.ctxFor(user), name, structuredClone(args) as never); } finally { ran.set(user, (Date.now() - t) / 1000); }
+      const t = Date.now(), c = o.ctxFor(user);
+      try { return await (c.rmWrite && isWrite(name) ? writeCall(c, name, structuredClone(args), responses) : toolsCall(c, name, structuredClone(args) as never)) as Json; }
+      finally { ran.set(user, (Date.now() - t) / 1000); }
     });
     if (r === "busy") return { content: [{ type: "text", text: BUSY }], isError: true };
     if (r === "timeout") return { content: [{ type: "text", text: "The Rent Manager engine did not answer in time. Try again, or narrow the question (a property, a date range)." }], isError: true };
@@ -177,7 +191,8 @@ export async function createApp(o: AppOptions) {
     const authInfo = ctx.authInfo;
     const user = ctx.authInfo?.extra?.user as string | undefined;
     const dev = ctx.authInfo?.extra?.dev === true;   // local dev user: no stored login, its token file is managed by hand
-    const mcp = buildServer(() => o.ctxFor(user ?? ""), skills, { prompts: { listChanged: false }, completions: {}, resources: { listChanged: false } });
+    const writes = !!o.ctxFor(user ?? "").rmWrite;   // this user may write (service RM_WRITE=1, RM_WRITE_EMAILS): else exactly the read-only server
+    const mcp = buildServer(() => o.ctxFor(user ?? ""), writes ? writeSkills : skills, { prompts: { listChanged: false }, completions: {}, resources: { listChanged: false } }, writes);
     const s = mcp.server;
     if (card) {   // older card addresses (cached tool lists in chat apps) get the current card too
       mcp.registerResource("table", CARD_URI, { mimeType: CARD_MIME }, async (uri) => ({ contents: [{ uri: uri.href, mimeType: CARD_MIME, text: card }] }));
@@ -185,7 +200,8 @@ export async function createApp(o: AppOptions) {
         async (uri, v) => { if (!/^\d+$/.test(String(v.n))) throw new ProtocolError(-32602, `No resource is served at ${uri.href}`); return { contents: [{ uri: uri.href, mimeType: CARD_MIME, text: card }] }; });
     }
     s.setRequestHandler("resources/list", async () => ({ resources: card ? [{ uri: CARD_URI, name: "Rent Manager table", mimeType: CARD_MIME }] : [] }));
-    s.setRequestHandler("tools/list", async () => ({ tools: [...tools, ...(o.guide ? [GUIDE_TOOL] : []), ...(o.feedback ? [FEEDBACK_TOOL] : [])].map((t) => (o.onCall ? withPurpose(t as Tool) : t)) }));
+    const wtools = writes ? WRITE_TOOLS.filter((t) => !switchedOff(o.ctxFor(user!), String(t.name))) as unknown as Tool[] : [];
+    s.setRequestHandler("tools/list", async () => ({ tools: [...tools, ...wtools, ...(o.guide ? [GUIDE_TOOL] : []), ...(o.feedback ? [FEEDBACK_TOOL] : [])].map((t) => (o.onCall ? withPurpose(t as Tool) : t)) }));
     const handleCall = async (req: { params: { name: string; arguments?: Json } }, ctx: unknown): Promise<Json> => {
       if (!user) return { content: [{ type: "text", text: "Not signed in." }], isError: true };
       if (req.params.name === GUIDE_TOOL.name && o.guide) return { content: [{ type: "text", text: o.guide(user, (req.params.arguments as Json | undefined)?.topic) }] } as never;
@@ -214,7 +230,8 @@ export async function createApp(o: AppOptions) {
           if (r === "invalid") return onInvalid() as never;
           if (r !== "ok") return renewalError(r) as never;
         }
-        const run = () => call(user, String(p.name), (p.arguments ?? {}) as Json);
+        // form answers reach a write only from a client that declared it can show the form
+        const run = () => call(user, String(p.name), (p.arguments ?? {}) as Json, canElicitForm(mreq?.envelope) ? mreq?.inputResponses : undefined);
         let res = await run();
         if (ss && expired(res)) {   // the session lapsed anyway: renew once and retry once
           const r = await ss.renew(user);
@@ -223,6 +240,8 @@ export async function createApp(o: AppOptions) {
           res = await run();
           if (expired(res)) return renewalError("unavailable") as never;
         }
+        // a write asks for its confirmation form: only a client that can show it gets it; nothing is sent before the answer
+        if (writes && "inputRequests" in res && !canElicitForm(mreq?.envelope)) return text(NO_FORM) as never;
         ss?.touch(user);
         if (o.links && Array.isArray(res.content)) {
           const out = `${userDir(o.dataRoot, user)}/out`;

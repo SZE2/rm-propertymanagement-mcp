@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { makeCtx } from "../src/engine/context.ts";
 
 export const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const ORIGIN = "http://127.0.0.1";
@@ -68,3 +69,7 @@ export function golden(file: string): [unknown[] | { args: unknown[]; kwargs?: R
 export function outcome(f: () => unknown): unknown {
   try { return f(); } catch (e) { return { __error__: `${(e as Error).name}: ${(e as Error).message}` }; }
 }
+
+// RM_TEST_SPEC=<absolute spec folder> runs the spec-dependent tests against that folder instead of ROOT/spec.
+export const makeSpecCtx = (o: Parameters<typeof makeCtx>[0]) => { const c = makeCtx(o); if (process.env.RM_TEST_SPEC) c.specDir = process.env.RM_TEST_SPEC; return c; };
+export const SPEC = (repo: string) => process.env.RM_TEST_SPEC ?? path.join(repo, "spec");
