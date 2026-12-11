@@ -7,6 +7,8 @@ On 2026-10-19 the public git history was reset to start at 0.10.0-beta. The entr
 
 ## [Unreleased]
 
+## [0.23.0-beta] - 2026-12-11
+
 - Added (hosted): permanent usage and sign-in logs on the volume, one file per month, read at `/admin/logs` with the admin token. Each tool call records who, the connection and app, the tool and its (masked) arguments, the outcome and shape of the answer (never the answer), and the Rent Manager calls it made. Every tool takes an optional `purpose` (what the user asked, in a few words) that goes only to the log. See docs/HOSTING.md, "Usage logs".
 
 ## [0.22.0-beta] - 2026-12-10
@@ -143,7 +145,8 @@ First public release. Unofficial, read-only, beta.
 
 Before this release the project went through internal development iterations (labelled v1 to v10 in private notes). They were never published and are not part of the public version history.
 
-[Unreleased]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.22.0-beta...HEAD
+[Unreleased]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.23.0-beta...HEAD
+[0.23.0-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.22.0-beta...v0.23.0-beta
 [0.22.0-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.21.1-beta...v0.22.0-beta
 [0.21.1-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.21.0-beta...v0.21.1-beta
 [0.21.0-beta]: https://github.com/SZE2/rm-propertymanagement-mcp/compare/v0.20.0-beta...v0.21.0-beta
