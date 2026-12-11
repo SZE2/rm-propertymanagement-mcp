@@ -82,7 +82,7 @@ export class OAuthHttp {
     const verifier = { verifyAccessToken: async (token: string): Promise<AuthInfo> => {
       const a = this.store.authenticate(token, this.resource);
       if (!a) throw Object.assign(new Error("invalid token"), { invalid: true });
-      return { token, clientId: a.clientId, scopes: ["rentmanager"], expiresAt: Math.floor(a.expiresAt / 1000), resource: new URL(this.resource), extra: { user: a.userId } };
+      return { token, clientId: a.clientId, scopes: ["rentmanager"], expiresAt: Math.floor(a.expiresAt / 1000), resource: new URL(this.resource), extra: { user: a.userId, conn: a.familyId } };   // conn: one connection (token family), for the usage log
     } };
     try {
       return await verifyBearerToken(authorization, { verifier, expectedResource: new URL(this.resource), resourceMetadataUrl: this.resourceMetadataUrl });

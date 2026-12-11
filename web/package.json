@@ -1,7 +1,7 @@
 {
   "name": "rm-mcp-web",
   "private": true,
-  "version": "0.22.0-beta",
+  "version": "0.23.0-beta",
   "type": "module",
   "engines": {
     "node": ">=26"

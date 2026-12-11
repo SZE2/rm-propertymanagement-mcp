@@ -16,6 +16,9 @@ import { Links, resolveDownload } from "./links.ts";
 import { companyGuide } from "./guide.ts";
 import { homePage } from "./home.ts";
 import { parseEmailLogins, parseEmailIdentity, resendMailer } from "./email_login.ts";
+import { Logs, RmUse, resultShape, checkLogSize, LOG_KINDS, MONTH_RE, type LogKind } from "./usage.ts";
+import { logMask } from "./engine/registry.ts";
+import { VERSION } from "./engine/server.ts";
 import { makeCtx, type Ctx } from "./engine/context.ts";
 import { readFileSync } from "node:fs";
 import { createReadStream } from "node:fs";
@@ -36,6 +39,10 @@ if (!/^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(origin) && !(host === "127.0.0.1" 
 const dataRoot = env.RM_WEB_DATA ?? path.join(ROOT, "out", "web");            // per-user folders: ephemeral disk
 const stateDir = env.RM_WEB_STATE ?? path.join(ROOT, "out", "web-state");     // oauth.db: the persistent volume
 const guidesDir = env.RM_WEB_GUIDES ?? path.join(path.dirname(stateDir), "guides");   // company guides: the volume, never the repo
+const LOG_ALERT_MB = Number(env.RM_WEB_LOG_ALERT_MB ?? 1024), LOG_MAX_MB = Number(env.RM_WEB_LOG_MAX_MB ?? 3072);
+const logs = new Logs(env.RM_WEB_LOGS ?? path.join(path.dirname(stateDir), "logs"), LOG_MAX_MB);   // usage + sign-in logs: the volume, kept
+const audit = (event: string, f: Record<string, unknown>) => logs.write("audit", { event, ...f });
+const rmUse = new RmUse();
 const store = new OAuthStore(path.join(stateDir, "oauth.db"));
 const oauth = new OAuthHttp({ origin, store });
 const sealer = new Sealer(env.RM_WEB_KEY ?? "");   // refuses to start without a valid key
@@ -70,7 +77,10 @@ const ctxFor = (user: string): Ctx => {
         let token = "";
         try { token = JSON.parse(readFileSync(path.join(dir, "token.json"), "utf8")).token ?? ""; } catch { /* none yet: Rent Manager answers 401 -> renewal */ }
         const loc = o.location === undefined ? c!.userLocation : o.location || undefined;
-        const r = await rmFor(company).get(p, token, { params, timeoutMs: o.timeoutMs, location: loc, text: !o.bytes, bytes: o.bytes, rawQuery: o.rawQuery });
+        const t0 = Date.now();
+        const r = await rmFor(company).get(p, token, { params, timeoutMs: o.timeoutMs, location: loc, text: !o.bytes, bytes: o.bytes, rawQuery: o.rawQuery })
+          .catch((e) => { rmUse.add(user, 0, Date.now() - t0); throw e; });
+        rmUse.add(user, r.status, Date.now() - t0);
         return o.bytes ? { status: r.status, headers: r.headers, text: "", bytes: r.body as Uint8Array } : { status: r.status, headers: r.headers, text: r.body as string };
       } });
   }
@@ -81,11 +91,11 @@ const ctxFor = (user: string): Ctx => {
 // Sign-in by emailed code (RM_SHARED_<NAME>_EMAILS): read once here, like every setting; a change needs a redeploy.
 // RM_WEB_MAIL_URL: tests only (a fake mail API).
 const emailLogins = parseEmailLogins(env);
-const mail = emailLogins && resendMailer(env.RESEND_API_KEY!, env.MAIL_FROM!, env.RM_WEB_MAIL_URL || undefined);
+const mail = env.RESEND_API_KEY && env.MAIL_FROM ? resendMailer(env.RESEND_API_KEY, env.MAIL_FROM, env.RM_WEB_MAIL_URL || undefined) : undefined;
 const emailLogin = emailLogins && { loginFor: (e: string) => emailLogins.get(e), rejected: new Set<string>(),
   send: (to: string, code: string) => void mail!(to, `Your sign-in code: ${code}`,
     `Your code to connect the Rent Manager (read-only) assistant at ${origin}: ${code}\n\nIt works for 10 minutes. If you did not ask for it, ignore this email.`) };
-const sessions = new Sessions({ store, sealer, rmFor, dataRoot, emailLogin });
+const sessions = new Sessions({ store, sealer, rmFor, dataRoot, emailLogin, audit });
 const links = new Links(env.RM_WEB_KEY ?? "", origin);
 const app = await createApp({
   root: ROOT, dataRoot, ctxFor, sessions, links,
@@ -99,20 +109,41 @@ const app = await createApp({
     return `Thank you. Recorded as feedback #${store.addFeedback(userId, f)}; the maintainer reviews it and fixes what can be fixed.`;
   },
   reloginUrl: (userId) => `${origin}/relogin?t=${store.createRelogin(userId)}`,
+  // the usage log: who (email or Rent Manager username), which connection and app, what was asked (masked), how it went
+  onCall: (e) => {
+    const u = store.getUser(e.user), id = u ? parseEmailIdentity(u.rmUserId) : null;
+    const text = ((e.result.content as { type?: string; text?: string }[] | undefined) ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n");
+    // no text at all: the call answered with a request to the app (a re-login link), not with an answer
+    const shape = Array.isArray(e.result.content) ? resultShape(text, e.result.isError === true) : { outcome: "input_required", chars: 0 };
+    logs.write("usage", { v: VERSION, who: u?.username ?? e.user, via: id ? "email" : "rentmanager", ...(id ? { login: id.name } : {}), company: u?.company,
+      conn: e.conn, app: e.clientId ? store.getClient(e.clientId)?.name : undefined, client: e.client ?? (e.userAgent ? { userAgent: e.userAgent } : undefined),
+      tool: e.tool, purpose: e.purpose ? logMask(e.purpose) : undefined, args: logMask(e.args), secs: Math.round(e.secs * 1000) / 1000,
+      ...(e.runSecs !== undefined ? { runSecs: Math.round(e.runSecs * 1000) / 1000 } : {}),
+      ...shape, ...("error" in shape && shape.error ? { error: logMask(shape.error) } : {}), rm: rmUse.take(e.user) });
+  },
+  onRunStart: (userId) => { rmUse.take(userId); },
 });
 // A user whose last grant ended: their stored login is already cleared by the store; drop their context, delete the folder.
 store.onUserGone = (ids) => { for (const id of ids) { sessions.forget(id); ctxs.delete(id); rmSync(userDir(dataRoot, id), { recursive: true, force: true }); } };
-const sweeper = setInterval(() => store.sweep(), 10 * 60_000); sweeper.unref();
+// The operator (RM_WEB_ADMIN_EMAIL, by mail when mail is set up; always in the server log and the sign-in log) hears once when the
+// logs pass RM_WEB_LOG_ALERT_MB. Never the chat users: it is not theirs to act on.
+const logSize = () => checkLogSize(logs, LOG_ALERT_MB, LOG_MAX_MB, (m) => {
+  console.error(`logs: ${m}`);
+  audit("log_size_alert", { mb: Math.round(logs.recount() / 2 ** 20) });
+  if (mail && env.RM_WEB_ADMIN_EMAIL) void mail(env.RM_WEB_ADMIN_EMAIL, "Rent Manager MCP: usage logs need attention", `${m}\n\nServer: ${origin}`);
+});
+logSize();
+const sweeper = setInterval(() => { store.sweep(); logSize(); }, 10 * 60_000); sweeper.unref();
 // An email removed from its list, or moved to another login, loses its connections now (refresh tokens live 90 days).
 for (const u of store.emailUsers()) {
   const id = parseEmailIdentity(u.rmUserId), l = id && emailLogins?.get(id.email);
-  if (!l || l.name !== id!.name || l.company !== u.company) store.revokeUser(u.id);
+  if (!l || l.name !== id!.name || l.company !== u.company) { if (store.hasLiveGrant(u.id)) audit("revoked", { who: id?.email, reason: "removed from its list or moved" }); store.revokeUser(u.id); }
 }
 const mcp = toNodeHandler(app.handler);
 // Invite-only unless RM_WEB_OPEN_SIGNUP=1: RM_WEB_ALLOWED_USERS lists "company/username" pairs (empty = nobody yet).
 const allowedUsers = env.RM_WEB_OPEN_SIGNUP === "1" ? undefined
   : new Set((env.RM_WEB_ALLOWED_USERS ?? "").split(",").map((u) => u.trim().toLowerCase()).filter(Boolean));
-const signin = new SignIn({ oauth, store, rmFor, sealer, defaultCompany, dataRoot, secureCookies: origin.startsWith("https://"), onSignedIn: (id) => sessions.touch(id), allowedUsers, emailLogin });
+const signin = new SignIn({ oauth, store, rmFor, sealer, defaultCompany, dataRoot, secureCookies: origin.startsWith("https://"), onSignedIn: (id) => sessions.touch(id), allowedUsers, emailLogin, audit });
 // Behind Railway's proxy every request comes from the proxy: take the client address it appended (right-most X-Forwarded-For).
 // Only when RM_WEB_TRUST_PROXY=1; otherwise a client could pick its own address and escape the limits.
 const trustProxy = env.RM_WEB_TRUST_PROXY === "1";
@@ -142,6 +173,7 @@ const server = http.createServer(async (req, res) => {
       if (devOk(req)) { (req as { auth?: unknown }).auth = { token: "dev", clientId: "dev", scopes: [], extra: { user: devUser, dev: true } }; await mcp(req, res); return; }
       const auth = await oauth.authenticate(req.headers.authorization ?? null);   // 401 + WWW-Authenticate before the SDK sees anything
       if (auth instanceof Response) { await send(res, auth); return; }
+      auth.extra = { ...auth.extra, ua: String(req.headers["user-agent"] ?? "").slice(0, 120) };   // the app, for the usage log
       (req as { auth?: unknown }).auth = auth;
       await mcp(req, res);
       return;
@@ -172,6 +204,14 @@ const server = http.createServer(async (req, res) => {
         return { who: r.who, signIn: e ? "email" : "rentmanager", sharedLogin: e?.name ?? null, company: r.company, app: r.app,
           lastUsed: r.lastUsedAt ? new Date(r.lastUsedAt).toISOString() : null }; });
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(rows));
+      return;
+    }
+    if (url.pathname === "/admin/logs" && req.method === "GET") {   // operator only, same token: ?kind=usage|audit&month=YYYY-MM[&who=email]
+      const want = Buffer.from(`Bearer ${env.RM_WEB_ADMIN_TOKEN ?? ""}`), got = Buffer.from(String(req.headers.authorization ?? ""));
+      if ((env.RM_WEB_ADMIN_TOKEN ?? "").length < 32 || got.length !== want.length || !timingSafeEqual(got, want)) { res.writeHead(404).end(); return; }
+      const kind = (url.searchParams.get("kind") ?? "usage") as LogKind, month = url.searchParams.get("month") ?? new Date().toISOString().slice(0, 7);
+      if (!LOG_KINDS.includes(kind) || !MONTH_RE.test(month)) { res.writeHead(400, { "content-type": "text/plain" }).end("kind=usage|audit, month=YYYY-MM"); return; }
+      res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" }).end(logs.read(kind, month, url.searchParams.get("who") ?? undefined));
       return;
     }
     if (url.pathname === "/relogin") {

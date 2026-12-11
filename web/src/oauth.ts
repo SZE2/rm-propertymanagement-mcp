@@ -177,11 +177,11 @@ export class OAuthStore {
   }
 
   /** A live access token for this resource -> its user. */
-  authenticate(token: string, resource: string): { userId: string; clientId: string; expiresAt: number } | null {
+  authenticate(token: string, resource: string): { userId: string; clientId: string; expiresAt: number; familyId: string } | null {
     const now = Date.now();
     const r = this.db.prepare(`UPDATE tokens SET last_used_at = ? WHERE access_hash = ? AND revoked_at IS NULL AND rotated_at IS NULL AND access_exp > ? AND resource = ?
-      RETURNING user_id, client_id, access_exp`).get(now, hash(token), now, resource) as { user_id: string; client_id: string; access_exp: number } | undefined;
-    return r ? { userId: r.user_id, clientId: r.client_id, expiresAt: r.access_exp } : null;
+      RETURNING user_id, client_id, access_exp, family_id`).get(now, hash(token), now, resource) as { user_id: string; client_id: string; access_exp: number; family_id: string } | undefined;
+    return r ? { userId: r.user_id, clientId: r.client_id, expiresAt: r.access_exp, familyId: r.family_id } : null;
   }
 
   /** RFC 7009: revoke the token's whole family; unknown tokens are not an error. */

@@ -24,7 +24,21 @@ export interface AppOptions {
   links?: Links;
   guide?: (userId: string, topic: unknown) => string;   // company_guide: this user's company guide, or the generic stub
   feedback?: (userId: string, f: { kind: string; tool: string; summary: string; details: string }) => string;   // returns the reply text
+  onCall?: (e: CallEvent) => void;   // every tool call, after it answered: the hosted usage log (never throws into the call)
+  onRunStart?: (userId: string) => void;   // an engine run starts (after any queue): the usage log resets its Rent Manager counter
 }
+/** One answered tool call, for the usage log. `args` is what the engine got; `purpose` the optional words the AI added. */
+export interface CallEvent {
+  user: string; clientId?: string; conn?: string; userAgent?: string; client?: { name?: string; version?: string };
+  tool: string; args: Json; purpose?: string; secs: number; result: Json;
+  runSecs?: number;   // the engine run itself; secs also counts waiting behind this user's other calls and session renewal
+}
+
+// Every tool takes an optional `purpose`: the user's request in a few words, written by the AI. It only goes to the usage log
+// (to learn what people ask and improve the server); the engine never sees it.
+const PURPOSE = { type: "string", maxLength: 300, description: "Optional: what the user asked for, in a few words (e.g. 'vacant units at one property for a rent roll'). " +
+  "Only used to improve this server. Leave out names, emails and phone numbers." };
+const withPurpose = (t: Tool): Tool => ({ ...t, inputSchema: { ...t.inputSchema, properties: { ...(t.inputSchema.properties ?? {}), purpose: PURPOSE } } as Tool["inputSchema"] });
 
 /** Property names from a resolve answer ("score | id | name | short | match" rows), at most 10, no duplicates. */
 export function completionNames(r: Json): string[] {
@@ -147,14 +161,20 @@ export async function createApp(o: AppOptions) {
   const engineTools = toolList(catalog) as unknown as Tool[];
   const tools = card ? engineTools.map((t) => (CARD_TOOLS.has(t.name) ? { ...t, _meta: { ...t._meta, ui: { resourceUri: CARD_URI }, "ui/resourceUri": CARD_URI } } : t)) : engineTools;
   const limiter = new CallLimiter(o.maxCalls, o.callTimeoutMs);
+  const ran = new Map<string, number>();   // per user: how long the latest engine run took (each user's calls run one at a time)
   const call = async (user: string, name: string, args: Json): Promise<Json> => {
-    const r = await limiter.run(user, () => toolsCall(o.ctxFor(user), name, structuredClone(args) as never));
+    const r = await limiter.run(user, async () => {
+      o.onRunStart?.(user);
+      const t = Date.now();
+      try { return await toolsCall(o.ctxFor(user), name, structuredClone(args) as never); } finally { ran.set(user, (Date.now() - t) / 1000); }
+    });
     if (r === "busy") return { content: [{ type: "text", text: BUSY }], isError: true };
     if (r === "timeout") return { content: [{ type: "text", text: "The Rent Manager engine did not answer in time. Try again, or narrow the question (a property, a date range)." }], isError: true };
     return r as Json;
   };
 
-  const factory = (ctx: { authInfo?: { extra?: Record<string, unknown> } }) => {
+  const factory = (ctx: { authInfo?: { clientId?: string; extra?: Record<string, unknown> } }) => {
+    const authInfo = ctx.authInfo;
     const user = ctx.authInfo?.extra?.user as string | undefined;
     const dev = ctx.authInfo?.extra?.dev === true;   // local dev user: no stored login, its token file is managed by hand
     const mcp = buildServer(() => o.ctxFor(user ?? ""), skills, { prompts: { listChanged: false }, completions: {}, resources: { listChanged: false } });
@@ -165,8 +185,8 @@ export async function createApp(o: AppOptions) {
         async (uri, v) => { if (!/^\d+$/.test(String(v.n))) throw new ProtocolError(-32602, `No resource is served at ${uri.href}`); return { contents: [{ uri: uri.href, mimeType: CARD_MIME, text: card }] }; });
     }
     s.setRequestHandler("resources/list", async () => ({ resources: card ? [{ uri: CARD_URI, name: "Rent Manager table", mimeType: CARD_MIME }] : [] }));
-    s.setRequestHandler("tools/list", async () => ({ tools: [...tools, ...(o.guide ? [GUIDE_TOOL] : []), ...(o.feedback ? [FEEDBACK_TOOL] : [])] }));
-    s.setRequestHandler("tools/call", async (req, ctx) => {
+    s.setRequestHandler("tools/list", async () => ({ tools: [...tools, ...(o.guide ? [GUIDE_TOOL] : []), ...(o.feedback ? [FEEDBACK_TOOL] : [])].map((t) => (o.onCall ? withPurpose(t as Tool) : t)) }));
+    const handleCall = async (req: { params: { name: string; arguments?: Json } }, ctx: unknown): Promise<Json> => {
       if (!user) return { content: [{ type: "text", text: "Not signed in." }], isError: true };
       if (req.params.name === GUIDE_TOOL.name && o.guide) return { content: [{ type: "text", text: o.guide(user, (req.params.arguments as Json | undefined)?.topic) }] } as never;
       if (req.params.name === FEEDBACK_TOOL.name && o.feedback) return sendFeedback(o.feedback, user, (req.params.arguments ?? {}) as Json) as never;
@@ -217,6 +237,22 @@ export async function createApp(o: AppOptions) {
       } catch (e) {
         return { content: [{ type: "text", text: `The Rent Manager engine did not answer (${(e as Error).message}). Try again.` }], isError: true };
       }
+    };
+    s.setRequestHandler("tools/call", async (req, ctx) => {
+      if (!o.onCall) return handleCall(req as never, ctx) as never;
+      const args = { ...((req.params.arguments ?? {}) as Json) }, purpose = typeof args.purpose === "string" ? args.purpose.slice(0, 300) : undefined;
+      delete args.purpose;
+      const t0 = Date.now();
+      if (user) { ran.delete(user); o.onRunStart?.(user); }   // nothing left over from an earlier call or an auto-complete lookup
+      const result = await handleCall({ ...req, params: { ...req.params, arguments: args } } as never, ctx);
+      const env = (ctx as { mcpReq?: { envelope?: Json } }).mcpReq?.envelope;
+      const ci = env?.["io.modelcontextprotocol/clientInfo"] as { name?: unknown; version?: unknown } | undefined;
+      try {
+        o.onCall({ user: user ?? "", clientId: authInfo?.clientId, conn: authInfo?.extra?.conn as string | undefined, userAgent: authInfo?.extra?.ua as string | undefined,
+          client: ci ? { name: String(ci.name ?? "").slice(0, 80), version: String(ci.version ?? "").slice(0, 40) } : undefined,
+          tool: String(req.params.name), args, purpose, secs: (Date.now() - t0) / 1000, runSecs: user ? ran.get(user) : undefined, result });
+      } catch { /* the log never breaks an answer */ }
+      return result as never;
     });
     s.setRequestHandler("prompts/list", async () => ({ prompts: promptList() }));
     // Auto-complete a prompt's property argument from THIS user's own property list (their context, their Rent Manager login).

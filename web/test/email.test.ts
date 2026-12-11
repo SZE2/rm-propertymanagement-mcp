@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { OAuthStore } from "../src/oauth.ts";
 import { Sealer } from "../src/seal.ts";
 import { CodeBook, parseEmailLogins } from "../src/email_login.ts";
+import { resultShape } from "../src/usage.ts";
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ORIGIN = "http://127.0.0.1";
@@ -102,9 +103,11 @@ async function signIn(email: string) {
   assert.ok(tok.access_token);
   return tok.access_token as string;
 }
-const mcp = (base: string, token: string) => fetch(base + "/mcp", { method: "POST",
-  headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
-  body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "locations", arguments: {} } }) });
+const mcp = (base: string, token: string, body: unknown = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "locations", arguments: {} } }) => fetch(base + "/mcp", { method: "POST",
+  headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream", "user-agent": "test-app/1.0" },
+  body: JSON.stringify(body) });
+const adminLog = async (q: string) => (await (await fetch(`${url}/admin/logs?${q}`, { headers: { authorization: `Bearer ${ADMIN}` } })).text())
+  .split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, any>);
 
 test("config: several saved logins, each with its own email list; the password may hold / , =; mistakes stop the start without naming an email or password", () => {
   const env = { RESEND_API_KEY: "k", MAIL_FROM: "f", RM_SHARED_READONLY: "Co-1/viewer/p/w,=x", RM_SHARED_READWRITE: "co-1/editor/pw2" };
@@ -172,6 +175,44 @@ test("wrong code: the code page again; right code: connected as the shared login
   const admin = await (await fetch(url + "/admin/users", { headers: { authorization: `Bearer ${ADMIN}` } })).json() as { who: string; signIn: string; sharedLogin: string; app: string }[];
   assert.ok(admin.some((r) => r.who === "bea@example.com" && r.signIn === "email" && r.sharedLogin === "TEAM" && r.app === "ChatGPT"), JSON.stringify(admin));
   assert.equal((await fetch(url + "/admin/users")).status, 404, "no token, no page");
+});
+
+test("usage log: who, connection, app, tool, purpose (masked, never given to the engine), outcome and Rent Manager calls", async () => {
+  const token = await signIn("bea@example.com");
+  const list = await (await mcp(url, token, { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })).text();
+  assert.match(list, /"purpose"/, "every tool offers the optional purpose");
+  const r = await mcp(url, token, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "count", arguments: { resource: "Properties", purpose: "how many buildings, ask zed@example.com" } } });
+  assert.equal(r.status, 200); assert.doesNotMatch(await r.text(), /Unknown argument/, "the engine never sees purpose");
+  const line = (await adminLog("kind=usage&who=BEA@example.com")).filter((l) => l.tool === "count").pop()!;
+  assert.ok(line, "logged, found by email");
+  assert.equal(line.via, "email"); assert.equal(line.login, "TEAM"); assert.equal(line.app, "ChatGPT"); assert.ok(line.conn, "connection id");
+  assert.equal(line.client.userAgent, "test-app/1.0"); assert.match(line.v, /^\d+\.\d+\.\d+/);
+  assert.equal(line.purpose, "how many buildings, ask [masked]"); assert.deepEqual(line.args, { resource: "Properties" });
+  assert.equal(line.outcome, "ok"); assert.ok(line.rm.calls >= 1, JSON.stringify(line.rm)); assert.equal(typeof line.secs, "number");
+  assert.ok(typeof line.runSecs === "number" && line.runSecs <= line.secs, "engine time measured inside the queue");
+  assert.ok(!JSON.stringify(line).includes(PW));
+  const all = await adminLog("kind=usage");
+  assert.ok(all.every((l) => l.who !== "bea@example.com" || l.conn), "every line names its connection");
+  // the sign-in log: codes asked (listed or not), wrong codes, sign-ins; never a code or a password
+  const au = await adminLog("kind=audit");
+  assert.ok(au.some((l) => l.event === "code_requested" && l.who === "zed@example.com" && l.listed === false && l.sent === false));
+  assert.ok(au.some((l) => l.event === "code_requested" && l.who === "bea@example.com" && l.listed === true));
+  assert.ok(au.some((l) => l.event === "code_wrong" && l.who === "ann@example.com"));
+  assert.ok(au.some((l) => l.event === "signin" && l.via === "email" && l.who === "bea@example.com" && l.login === "TEAM" && l.app === "ChatGPT"));
+  assert.ok(!JSON.stringify(au).includes(PW));
+  assert.equal((await fetch(`${url}/admin/logs?kind=usage`)).status, 404, "no token, no page");
+  assert.equal((await fetch(`${url}/admin/logs?month=2026-13`, { headers: { authorization: `Bearer ${ADMIN}` } })).status, 400);
+});
+
+test("answer shape: outcome, rows shown of total, capped, feedback id, error text", () => {
+  const t = "MORE: 50 of 812 rows shown; the rest...\nScope: x";
+  assert.deepEqual(resultShape(t, false), { outcome: "ok", chars: t.length, shown: 50, total: 812 });
+  assert.equal(resultShape("(no rows)", false).outcome, "empty");
+  assert.equal(resultShape("No property matches 'x'.", false).outcome, "empty");
+  assert.equal(resultShape("NOT RUN: Unknown argument", false).outcome, "not_run");
+  assert.deepEqual(resultShape("ERROR: boom", true), { outcome: "error", chars: 11, error: "ERROR: boom" });
+  assert.equal(resultShape("CAPPED at 100\nrows", false).capped, true);
+  assert.equal(resultShape("Thank you. Recorded as feedback #7; the maintainer reviews it.", false).feedbackId, 7);
 });
 
 test("removing an email (or moving it to another login) and redeploying ends its connections", async () => {

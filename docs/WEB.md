@@ -154,6 +154,7 @@ names the test or probe that proves it.
 | Read-only: one allowlist (GET documented reads + the login POST), no override headers, one client (`rm.ts`) | `rm.test`, live runs with the allowlist enforced |
 | Every tool `readOnlyHint: true` | `server.test` |
 | Sign-in by email: same answer for listed and unlisted addresses, codes bound to the address, single use, burned after 5 tries; shared password never in the database; refused shared login tried once; removal revokes at start-up; bad setup stops the start without naming an email | `email.test` |
+| Usage and sign-in logs: one line per call with who, connection, app, tool, masked arguments and purpose, outcome and Rent Manager calls; purpose never reaches the engine; codes and passwords never logged; admin page only with the token | `email.test` "usage log", "answer shape" |
 | Company code typed by the user, letters/digits/dashes only (part of a hostname), part of the identity; invite-only allowlist | `signin.test` "company code", "two companies"; `limits.test` "invite-only" |
 | Login only through the OAuth page or a user-bound single-use URL-mode link; never a form elicitation or the chat | `relogin.test` |
 | A stored login that stopped working asks for sign-in again (link or 401), never crashes | `session.test`, `relogin.test` |
