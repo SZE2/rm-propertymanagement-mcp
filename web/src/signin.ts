@@ -19,6 +19,7 @@ export interface SignInOptions {
   // Sign-in by emailed code (RM_SHARED_<NAME>_EMAILS): the shared login assigned to each listed address, and the code sender.
   // `rejected` holds shared logins Rent Manager refused; shared with Sessions and kept until restart, so a wrong password in the
   // deployment's variables costs one failed Rent Manager login, not one per person (Rent Manager locks a user out after a few).
+  audit?: (event: string, f: Record<string, unknown>) => void;   // the permanent sign-in log (usage.ts); never a password or code
   emailLogin?: { loginFor: (email: string) => SharedLogin | undefined; send: (to: string, code: string) => void; rejected: Set<string> };
 }
 
@@ -219,14 +220,14 @@ ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ""}
     if (!username || !password) return again("Enter your Rent Manager username and password.");
     if (location && !/^\d{1,9}$/.test(location)) return again("The location ID is a number (or leave it blank).");
     const blocked = this.gate(company, username, ip);   // company/username is a rate-limit key only; identity uses Rent Manager's own user id
-    if (blocked) return again(blocked);
+    if (blocked) { this.o.audit?.("signin_refused", { via: "rentmanager", who: username, company, ip, reason: blocked }); return again(blocked); }
 
     const rm = this.o.rmFor(company);
     let token: string;
     try {
       token = await rm.login(username, password);
     } catch (e) {
-      if (e instanceof LoginRejected) { this.failed(company, username); return again("Rent Manager did not accept this username and password."); }
+      if (e instanceof LoginRejected) { this.failed(company, username); this.o.audit?.("signin_failed", { via: "rentmanager", who: username, company, ip }); return again("Rent Manager did not accept this username and password."); }
       return again("Rent Manager could not be reached. Try again in a minute.");
     }
     try {
@@ -239,6 +240,7 @@ ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ""}
         if (!ids.includes(location)) return again("This login cannot use that location ID.");
       }
       const userId = this.o.store.upsertUser({ company, rmUserId, location, username });   // identity: company + Rent Manager user id + location
+      this.o.audit?.("signin", { via: "rentmanager", who: username, company, app: c.client.name, ip });
       this.o.store.setCred(userId, this.o.sealer.seal(userId, { username, password }));
       writeSessionToken(this.o.dataRoot, userId, token);
       this.o.onSignedIn?.(userId);
@@ -272,22 +274,25 @@ ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ""}
     if (step === "email") {
       // The same answer whether or not the address is listed, and the mail is sent without waiting: nothing tells who is listed.
       // The code goes to the address as listed (same normalized form), never to anything else the form carried.
-      if (el.loginFor(email) && !this.sendsPerEmail.over(email) && !this.sendsPerDay.over("all")) {
+      const listed = !!el.loginFor(email), send = listed && !this.sendsPerEmail.over(email) && !this.sendsPerDay.over("all");
+      if (send) {
         this.sendsPerEmail.add(email); this.sendsPerDay.add("all");
         el.send(email, this.codes.issue(email));
       }
+      this.o.audit?.("code_requested", { who: email, listed, sent: send, ip });
       return this.codeForm(fields, email);
     }
     const login = this.codes.check(email, f("code").trim()) ? el.loginFor(email) : undefined;
-    if (!login) return this.codeForm(fields, email, "That code is wrong or has expired. Use the newest email, or send a new code.");
+    if (!login) { this.o.audit?.("code_wrong", { who: email, ip }); return this.codeForm(fields, email, "That code is wrong or has expired. Use the newest email, or send a new code."); }
     const refused = () => this.page(503, "Cannot sign in", "<h1>Cannot sign in</h1><p>Rent Manager refused the login your administrator assigned to this email. Ask the administrator to check it.</p>");
     if (el.rejected.has(login.name)) return refused();
     let token: string;
     try { token = await this.o.rmFor(login.company).login(login.username, login.password); } catch (e) {
-      if (e instanceof LoginRejected) { el.rejected.add(login.name); console.error(`email sign-in: Rent Manager refused shared login ${login.name}; fix RM_SHARED_${login.name} and redeploy`); return refused(); }
+      if (e instanceof LoginRejected) { el.rejected.add(login.name); this.o.audit?.("shared_login_refused", { who: email, login: login.name, ip }); console.error(`email sign-in: Rent Manager refused shared login ${login.name}; fix RM_SHARED_${login.name} and redeploy`); return refused(); }
       return again("Rent Manager could not be reached. Try again in a minute.");
     }
     const userId = this.o.store.upsertUser({ company: login.company, rmUserId: emailIdentity(email, login.name), location: "", username: email });
+    this.o.audit?.("signin", { via: "email", who: email, login: login.name, app: c.client.name, ip });
     // a marker only: Sessions renews with the login in the deployment's variables, so the password is never in the database
     this.o.store.setCred(userId, this.o.sealer.seal(userId, { username: `shared:${login.name}`, password: "" }));
     writeSessionToken(this.o.dataRoot, userId, token);

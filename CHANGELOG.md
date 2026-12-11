@@ -7,6 +7,8 @@ On 2026-10-19 the public git history was reset to start at 0.10.0-beta. The entr
 
 ## [Unreleased]
 
+- Added (hosted): permanent usage and sign-in logs on the volume, one file per month, read at `/admin/logs` with the admin token. Each tool call records who, the connection and app, the tool and its (masked) arguments, the outcome and shape of the answer (never the answer), and the Rent Manager calls it made. Every tool takes an optional `purpose` (what the user asked, in a few words) that goes only to the log. See docs/HOSTING.md, "Usage logs".
+
 ## [0.22.0-beta] - 2026-12-10
 
 - Added (hosted): sign-in by emailed code. Operators save Rent Manager logins as `RM_SHARED_<NAME>` and list who may use each in `RM_SHARED_<NAME>_EMAILS`; a listed person gets a one-time code by email (Resend) and is connected with that login without ever seeing its password. Each email is its own user; `/admin/users` shows who is connected, from which app and when. Removing or moving an email ends its connections at the next deploy. See docs/HOSTING.md, "Sign-in by email".

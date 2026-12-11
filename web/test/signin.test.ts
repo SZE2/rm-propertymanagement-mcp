@@ -162,3 +162,14 @@ test("the same Rent Manager user id in two companies is two separate users (own 
 test("the password never appears in the server's output", () => {
   assert.ok(!out.includes(PW)); assert.ok(!out.includes("Wrong-Pw-123"));
 });
+
+test("usage log: a Rent Manager sign-in is logged as that username, its calls with connection and timing", () => {
+  const month = new Date().toISOString().slice(0, 7);
+  const lines = readFileSync(path.join(data, "logs", `usage-${month}.jsonl`), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const erin = lines.filter((l) => l.who === "erin");
+  assert.ok(erin.length >= 2, "erin's calls are logged");
+  assert.ok(erin.every((l) => l.via === "rentmanager" && l.conn && l.app === "Claude" && typeof l.runSecs === "number" && l.rm.calls >= 1), JSON.stringify(erin[0]));
+  const audit = readFileSync(path.join(data, "logs", `audit-${month}.jsonl`), "utf8");
+  assert.match(audit, /"event":"signin","via":"rentmanager","who":"erin"/);
+  assert.ok(!audit.includes(PW) && !lines.some((l) => JSON.stringify(l).includes(PW)), "never a password");
+});

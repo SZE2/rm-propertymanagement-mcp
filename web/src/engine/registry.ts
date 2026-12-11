@@ -146,7 +146,7 @@ export async function toolsCall(ctx: Ctx, name: string, args: Args = {}): Promis
 
 // ---- call log: one JSON line per call in local/mcp_calls.jsonl (RM_MCP_LOG=path overrides, =off disables); 5 MB rotation
 const LOG_PII = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\(?\b\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b|\b\d{3}-\d{2}-\d{4}\b|\b\d{9,}\b/g;
-function logMask(o: unknown): unknown {
+export function logMask(o: unknown): unknown {
   if (o instanceof Map) o = Object.fromEntries(o);
   if (Array.isArray(o)) return o.map(logMask);
   if (o && typeof o === "object") return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, piiKey(k) && !(v === null || v === "" || v === 0) ? "[masked]" : logMask(v)]));
