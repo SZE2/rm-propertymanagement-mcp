@@ -104,6 +104,10 @@ const ADDR_FILLER = new Set(["the", "on", "at", "of", "in", "building", "bldg", 
 const DESIG = /(?:\b(?:apt|apartment|unit|ste|suite|rm|room)(?:\.?\s+|\.?(?=\d))|#\s*)[a-z0-9-]+\b/gi;
 const words = (s: string) => s.split(/\s+/).filter(Boolean);
 
+// Name abbreviations ('Phoenix Apts' = 'Phoenix Apartments', 'Ivy Ct' = 'Ivy Court'); st/dr/single letters stay as typed (Saint, Doctor, initials).
+const NAME_ABBR = new Map<string, string>([["apt", "apartments"], ["apts", "apartments"], ["apartment", "apartments"], ["bldg", "building"], ["hts", "heights"],
+  ...[...ABBR].filter(([k]) => k.length > 1 && !["st", "str", "dr"].includes(k))]);
+export const normName = (s: unknown) => words(norm(s)).map((w) => NAME_ABBR.get(w) ?? w).join(" ");
 export const normAddr = (s: unknown) => words(norm(s).replace(DESIG, " ")).filter((w) => !ADDR_FILLER.has(w)).map((w) => ABBR.get(w) ?? w).join(" ");
 const houseNo = (t: string) => { const w = words(t)[0]; return w && /^\d+[a-z]?$/.test(w) ? w : ""; };
 
@@ -164,7 +168,7 @@ export async function unitAddresses(ctx: Ctx): Promise<Map<string, string[]>> {
 export type Match = [number, Prop, string, string];
 /** [score, property, field, matched text], best first; a billing/owner-name hit returns every property sharing it (cap 300). */
 export function matchDetail(term: unknown, props: Prop[], n = 6, units?: Map<string, string[]> | null): Match[] {
-  const tn = norm(term), ta = normAddr(term), out: Match[] = [];
+  const tn = normName(term), ta = normAddr(term), out: Match[] = [];
   for (const p of props) {
     const cands: [string, string][] = [["name", p.name], ["short name", p.short], ...p.aliases.map((x): [string, string] => ["alias", x]),
       ...p.billing.map((x): [string, string] => ["billing name", x]), ["address", p.address], ...p.owners.map((x): [string, string] => ["owner", x]),
@@ -176,7 +180,7 @@ export function matchDetail(term: unknown, props: Prop[], n = 6, units?: Map<str
         sc = addrScore(ta, normAddr(txt || ""));
         if (!sc) continue;
       } else {
-        const nn = norm(txt || "");
+        const nn = normName(txt || "");
         if (!nn) continue;
         sc = score(tn, nn, fld === "billing name" || fld === "owner");
       }
