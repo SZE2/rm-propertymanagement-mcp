@@ -168,7 +168,7 @@ export async function unitAddresses(ctx: Ctx): Promise<Map<string, string[]>> {
 export type Match = [number, Prop, string, string];
 /** [score, property, field, matched text], best first; a billing/owner-name hit returns every property sharing it (cap 300). */
 export function matchDetail(term: unknown, props: Prop[], n = 6, units?: Map<string, string[]> | null): Match[] {
-  const tn = normName(term), ta = normAddr(term), out: Match[] = [];
+  const tn = normName(term), tr = norm(term), ta = normAddr(term), out: Match[] = [];
   for (const p of props) {
     const cands: [string, string][] = [["name", p.name], ["short name", p.short], ...p.aliases.map((x): [string, string] => ["alias", x]),
       ...p.billing.map((x): [string, string] => ["billing name", x]), ["address", p.address], ...p.owners.map((x): [string, string] => ["owner", x]),
@@ -180,9 +180,9 @@ export function matchDetail(term: unknown, props: Prop[], n = 6, units?: Map<str
         sc = addrScore(ta, normAddr(txt || ""));
         if (!sc) continue;
       } else {
-        const nn = normName(txt || "");
+        const nn = normName(txt || ""), loose = fld === "billing name" || fld === "owner";
         if (!nn) continue;
-        sc = score(tn, nn, fld === "billing name" || fld === "owner");
+        sc = Math.max(score(tn, nn, loose), score(tr, norm(txt), loose));   // raw text too: a half-typed 'Oak Bl' still prefixes 'Oak Blvd'
       }
       if (sc < 100) sc -= TIERS[fld];
       if (sc > best[0]) best = [sc, fld, txt];
