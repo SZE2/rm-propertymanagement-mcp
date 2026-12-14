@@ -248,6 +248,20 @@ export const scopeWarning = (what: string) => `Note: ${what} ran portfolio-wide 
 
 const RESOLVE_KINDS: Record<string, [string, string, string]> = { tenant: ["/Tenants", "TenantID,Name,PropertyID", "Name"], unit: ["/Units", "UnitID,Name,PropertyID", "Name"],
   owner: ["/Owners", "OwnerID,Name", "Name"], vendor: ["/Vendors", "VendorID,Name", "Name"] };
+// kind=unit also answers "which property, and is it occupied right now?" (same fields as the vacant_units recipe).
+const UNIT_FIELDS = "UnitID,Name,PropertyID,Property.Name,CurrentOccupancyStatus.OccupancyType,CurrentUnitStatus.UnitStatusType.Name,IsVacant";
+const UNIT_EMBEDS = "Property,CurrentOccupancyStatus,CurrentUnitStatus.UnitStatusType,IsVacant";
+
+/** Current occupancy of a flattened /Units row, in words. */
+function unitOccupancy(r: Map<string, Cell>): [string, string] {
+  const t = pyStr(r.get("CurrentOccupancyStatus.OccupancyType") ?? ""), v = r.get("IsVacant");
+  const vs = v === true || v === false ? v : pyStr(v ?? "").toLowerCase() === "true" ? true : pyStr(v ?? "").toLowerCase() === "false" ? false : null;
+  const vac = vs !== null ? vs : t === "CurrentOccupant" ? false : t === "CurrentProspectReservation" || t === "CurrentUnitStatus" ? true : null;
+  let w = vac === false ? "occupied" : vac === true ? "vacant" : "unknown";
+  if (t === "CurrentProspectReservation") w += ", reserved by prospect";
+  const st = vac === false ? "" : pyStr(r.get("CurrentUnitStatus.UnitStatusType.Name") ?? "");
+  return [w, st];
+}
 
 /** The resolve tool. */
 export async function tResolve(ctx: Ctx, term: Cell = "", kind: Cell = "property", property: Cell = ""): Promise<string> {
@@ -276,7 +290,9 @@ export async function tResolve(ctx: Ctx, term: Cell = "", kind: Cell = "property
     const [ids] = await resolvePropertyIds(ctx, property);
     if (ids.length) flt += `;PropertyID,in,(${ids.map(pyStr).join(",")})`;
   }
-  const [s, h, d] = await api(ctx, p, { filters: flt, fields, pageSize: 25n });
+  let [s, h, d] = await api(ctx, p, k === "unit" ? { filters: flt, fields: UNIT_FIELDS, embeds: UNIT_EMBEDS, pageSize: 25n } : { filters: flt, fields, pageSize: 25n });
+  let occ = k === "unit";
+  if (occ && s === 400) { occ = false; [s, h, d] = await api(ctx, p, { filters: flt, fields, pageSize: 25n }); }   // never worse than the plain lookup
   if (s === 204 || d === null || d === "" || (Array.isArray(d) && !d.length) || (d instanceof Map && !d.size)) return `No ${k} matches '${t}'.`;
   if (s !== 200) throw new ToolError(apiError(s, d));
   const list = d as Dict[];
@@ -290,6 +306,16 @@ export async function tResolve(ctx: Ctx, term: Cell = "", kind: Cell = "property
       }
       if (lines.length) extra = "\nProperties of these owners (owner | PropertyID | name):\n" + lines.slice(0, 100).join("\n");
     } catch (e) { if (!(e instanceof ToolError)) throw e; }
+  }
+  if (occ) {
+    const rows = list.map((x) => flatten(x)).map((r) => {
+      const [w, st] = unitOccupancy(r);
+      return new Map<string, Cell>([["UnitID", r.get("UnitID") ?? null], ["unit", r.get("Name") ?? null], ["property", r.get("Property.Name") ?? null],
+        ["PropertyID", r.get("PropertyID") ?? null], ["occupancy now", w], ["unit status", st]]);
+    }).sort((a, b) => cmpStr(pyStr(a.get("property") ?? "").toLowerCase(), pyStr(b.get("property") ?? "").toLowerCase()) || cmpStr(pyStr(a.get("unit") ?? ""), pyStr(b.get("unit") ?? "")));
+    return `unit matches for '${t}' (${list.length} of ${h.get("x-total-results") ?? list.length}). "occupancy now" is Rent Manager's current status ` +
+      `(vacant includes units reserved by a prospect or on a status hold); for another date use vacant_units or rent_roll. ` +
+      `If several properties have this unit, ask which one or pass property=:\n${table(ctx, rows, 25)}`;
   }
   return `${k} matches for '${t}' (${list.length} of ${h.get("x-total-results") ?? list.length}):\n${table(ctx, list.map((x) => flatten(x)), 25)}${extra}`;
 }
