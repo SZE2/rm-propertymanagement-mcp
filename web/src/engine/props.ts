@@ -263,6 +263,16 @@ function unitOccupancy(r: Map<string, Cell>): [string, string] {
   return [w, st];
 }
 
+/** The term is exactly one active property's short name or alias (e.g. 'Oak' for 'Oak Apartments'): say it is the same property,
+ *  so the agent does not stop to ask the user to confirm. Partial, address, owner/billing-name matches and ties stay a plain list. */
+export function clearMatchNote(m: Match[]): string {
+  if (!m.length) return "";
+  const [sc, p, f] = m[0];
+  if (sc !== 100 || (f !== "short name" && f !== "alias") || !isActive(p) || (m.length > 1 && m[1][0] >= 100)) return "";
+  return `\nClear match: '${pyStr(f === "alias" ? m[0][3] : p.short)}' is the ${f} of ${p.name} (ID ${pyStr(p.id)}). Use it directly ` +
+    `(property=${pyStr(p.id)}) without asking the user to confirm; name the full property in your answer.`;
+}
+
 /** The resolve tool. */
 export async function tResolve(ctx: Ctx, term: Cell = "", kind: Cell = "property", property: Cell = ""): Promise<string> {
   const k = pyStr(kind || "property").toLowerCase().replace(/s+$/, ""), t = pyStr(term);
@@ -280,7 +290,7 @@ export async function tResolve(ctx: Ctx, term: Cell = "", kind: Cell = "property
     if (m[0][0] < CONFIDENT)
       return `No confident match for '${t}' (best score ${m[0][0]} < ${CONFIDENT}). Do NOT guess: ask the user which property they mean. Closest [${src}] ` +
         `(score | PropertyID | name | short | matched field: value):\n${rows}`;
-    return `Matches for '${t}' (score | PropertyID | name | short | matched field: value) [${src}]:\n${rows}`;
+    return `Matches for '${t}' (score | PropertyID | name | short | matched field: value) [${src}]:\n${rows}${clearMatchNote(m)}`;
   }
   const cfg = RESOLVE_KINDS[k];
   if (!Object.hasOwn(RESOLVE_KINDS, k)) throw new ToolError("kind must be property, tenant, unit, owner or vendor");
