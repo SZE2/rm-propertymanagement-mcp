@@ -7,6 +7,8 @@ On 2026-10-19 the public git history was reset to start at 0.10.0-beta. The entr
 
 ## [Unreleased]
 
+- Changed: `resolve(term, kind='unit')` now also shows each unit's property name and its current occupancy in words ("occupied", "vacant", "vacant, reserved by prospect", plus the unit status such as Rent Ready or Down), sorted by property. "Is unit 1A occupied?" is answered by the lookup itself instead of a follow-up rent roll; when the same unit name exists in several properties, the property names show which is which. Same fields as the `vacant_units` recipe; if Rent Manager refuses them, the plain lookup is returned as before.
+
 ## [0.23.0-beta] - 2026-12-11
 
 - Added (hosted): permanent usage and sign-in logs on the volume, one file per month, read at `/admin/logs` with the admin token. Each tool call records who, the connection and app, the tool and its (masked) arguments, the outcome and shape of the answer (never the answer), and the Rent Manager calls it made. Every tool takes an optional `purpose` (what the user asked, in a few words) that goes only to the log. See docs/HOSTING.md, "Usage logs".
