@@ -101,6 +101,17 @@ export async function callTool(ctx0: Ctx, name: string, args0: Args = {}): Promi
     const recs = loadRecipes(ctx0.root);
     if (!(args.name === undefined || args.name === null || args.name === "") && !recs.some((r) => recipeKey(r.name) === recipeKey(args.name)))
       throw new NotRun(unknownRecipeMsg(ctx0, args.name, recs.map((r) => r.name), args));   // before the argument check: other args may suit the right tool
+    const r = recs.find((x) => recipeKey(x.name) === recipeKey(args.name ?? "")), p = args.params;
+    if (r && p && typeof p === "object" && !Array.isArray(p)) {   // a param the recipe does not take: nothing ran, so NOT RUN (not an error)
+      const spec = recipeSpec(r), known = new Set(["period", ...Object.keys(spec), ...Object.values(spec).flatMap((s) => s.aliases ?? [])].map((k) => k.toLowerCase()));
+      const badP = Object.keys(p).filter((k) => !known.has(k.toLowerCase()));
+      if (badP.length) {
+        const elsewhere = badP.map((k) => [k, recs.filter((x) => x !== r && Object.keys(recipeSpec(x)).some((n) => n.toLowerCase() === k.toLowerCase())).map((x) => x.name)] as const)
+          .filter(([, ns]) => ns.length).map(([k, ns]) => ` '${k}' is a param of ${ns.join(", ")}, not of ${r.name}.`).join("");
+        throw new NotRun(`Unknown param(s) ${pyStr(badP)} for ${r.name}; nothing was run.${elsewhere} Params: ${Object.entries(spec).map(([k, v]) => paramLine(k, v)).join("; ") || "none"}. ` +
+          `${r.description ? `About ${r.name}: ${r.description} ` : ""}e.g. run_recipe(name='${r.name}', params={${Object.keys(spec).slice(0, 2).map((k) => `'${k}': ...`).join(", ")}})`);
+      }
+    }
   }
   const bad = Object.keys(args).filter((k) => !(k in def.properties));
   if (bad.length && name === "run_recipe") {
