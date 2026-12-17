@@ -8,6 +8,7 @@ On 2026-10-19 the public git history was reset to start at 0.10.0-beta. The entr
 ## [Unreleased]
 
 - Changed: `resolve(term, kind='unit')` now also shows each unit's property name and its current occupancy in words ("occupied", "vacant", "vacant, reserved by prospect", plus the unit status such as Rent Ready or Down), sorted by property. "Is unit 1A occupied?" is answered by the lookup itself instead of a follow-up rent roll; when the same unit name exists in several properties, the property names show which is which. Same fields as the `vacant_units` recipe; if Rent Manager refuses them, the plain lookup is returned as before.
+- Fixed: when Rent Manager leaves out its row count (the `x-total-results` header, or sends one that is not a number), reads no longer stop after the first page. Pages are requested one after another until a short or empty one, up to the same caps. A read that stops at the cap with rows after it says `CAPPED ... of an unknown number of rows` instead of claiming a total (for example `1000 of an unknown number of record(s)`, never `1000 of 1000`); the newest-rows slice needs that count, so without it the rows are read from the start and labelled "first", not "newest". `count` counts the rows page by page in that case (it reported 1), `resolve` says "more may exist" for a full page of matches, and the ledger opening balance no longer trusts a full 20000-row page as complete. With the header, nothing changes.
 
 ## [0.23.0-beta] - 2026-12-11
 

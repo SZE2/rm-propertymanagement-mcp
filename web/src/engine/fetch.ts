@@ -55,8 +55,16 @@ export function oomMessage(ctx: Ctx, path: string) {
   return OOM_PREFIX + (h ? `Built-in report that covers this: ${h}.` : "Built-in report for this data: use list_reports / search_models.");
 }
 
-/** Fetched rows plus how the pull went. single = the API answered with one object instead of a list. */
-export type Rows = { rows: Cell[]; partial: string; newest: boolean; orderDropped: boolean; chrono: boolean; single?: Dict };
+/** Rent Manager's row count (x-total-results); null when it is missing or not a whole number (then the pages are read to the end). */
+export function totalHeader(h: Map<string, string>): number | null {
+  const v = (h.get("x-total-results") ?? "").trim();
+  return /^\d+$/.test(v) ? parseInt(v, 10) : null;
+}
+
+/** Fetched rows plus how the pull went. single = the API answered with one object instead of a list.
+ *  Without a total from Rent Manager: totalKnown = false when the read stopped at the cap, so the real total was not measured,
+ *  and more = true when rows exist after the cap. Both stay unset when Rent Manager sent its total. */
+export type Rows = { rows: Cell[]; partial: string; newest: boolean; orderDropped: boolean; chrono: boolean; single?: Dict; totalKnown?: boolean; more?: boolean };
 const mkRows = (rows: Cell[] = []): Rows => ({ rows, partial: "", newest: false, orderDropped: false, chrono: false });
 
 /** The one-line CAPPED notice (kind: newest | oldest | first). */
@@ -65,6 +73,10 @@ export function capLine(ctx: Ctx, shown: number, total: number | null, kind: str
   return `CAPPED: showing the ${kind} ${shown} of ${tot} rows. More exist. To see them: narrow by date range or property/tenant${h ? ", or use " + h : ""}. ` +
     `Limit here: ${limit || ctx.maxRows} rows (default RM_MAX_ROWS); an explicit max_records raises it up to ${ctx.maxRowsHard} (RM_MAX_ROWS_HARD).`;
 }
+/** The total to report: null when Rent Manager sent none and the read stopped before the end (never the row count as a total). */
+export const knownTotal = (r: Rows, total: number): number | null => (r.totalKnown === false ? null : total);
+/** Rows exist beyond those read: more than the total, or (no total sent) the read stopped at the cap with rows after it. */
+export const isCapped = (r: Rows, total: number, n: number) => r.more === true || total > n;
 export function capKind(r: Rows, order = "") {
   if (r.newest) return "newest";
   if (r.chrono || (order && order.toLowerCase().includes("date") && !r.orderDropped)) return "oldest";
@@ -101,7 +113,7 @@ async function chunk(ctx: Ctx, path: string, params: Params, start: number, size
     }
     if (s !== 200) throw new ToolError(apiError(s, d));
     if (!Array.isArray(d)) { st.single = d as Dict; return []; }
-    if (st.total === null && h.get("x-total-results")) st.total = parseInt(h.get("x-total-results")!, 10);
+    if (st.total === null) st.total = totalHeader(h);
     out.push(...d.slice(0, end - pos));
     if (d.length < es) break;
     pos += es;
@@ -160,8 +172,8 @@ export async function fetchRows(ctx: Ctx, path: string, orig: Params, o: FetchOp
     if (s0 === 204) return [mkRows(), 0, 1, s0];
     if (isOom(s0, d0)) throw new RMOutOfMemory(oomMessage(ctx, path));
     if (s0 !== 200) throw new ToolError(apiError(s0, d0));
-    if (Array.isArray(d0) && h0.get("x-total-results")) {
-      total = parseInt(h0.get("x-total-results")!, 10);
+    if (Array.isArray(d0) && totalHeader(h0) !== null) {
+      total = totalHeader(h0)!;
       if (o.onPages && !(o.newestCol && total > maxRecords)) o.onPages(Math.ceil(Math.min(total, maxRecords) / ps));
     }
   }
@@ -187,7 +199,8 @@ export async function fetchRows(ctx: Ctx, path: string, orig: Params, o: FetchOp
   }
   if (st.single !== null) { const r = mkRows(); r.single = st.single; return [r, 1, 1, 200]; }
   if (!rows0.length && !st.total) return [mkRows(), 0, 1, 204];
-  total = st.total !== null ? st.total : total !== null ? total : rows0.length;
+  if (st.total === null && total === null) return readToEnd(ctx, path, params, o, rows0, ps, maxRecords, st, chrono);
+  total = st.total ?? total ?? rows0.length;
   const rows = mkRows(rows0), want = Math.min(total, maxRecords), pages = Math.ceil(want / ps);
   o.onPages?.(pages);
   if (pages > 1 && rows0.length >= ps) {
@@ -200,6 +213,44 @@ export async function fetchRows(ctx: Ctx, path: string, orig: Params, o: FetchOp
   rows.rows.length = Math.min(rows.rows.length, maxRecords);
   rows.chrono = chrono;
   return [rows, total, pages, 200];
+}
+
+/** No total from Rent Manager: request the next page while the last one was full and the cap is not reached (one page at a time,
+ *  each one told to onPages). A short or empty page ends the data, so the total is measured. A full page at the cap leaves it open:
+ *  one single-row request after the cap tells whether more rows exist; the total is then not known and is not claimed. */
+async function readToEnd(ctx: Ctx, path: string, params: Params, o: FetchOpts, rows0: Cell[], ps: number, maxRecords: number, st: St, chrono: boolean):
+  Promise<[Rows, number, number, number]> {
+  const rows = mkRows([...rows0]);
+  rows.chrono = chrono;
+  let pages = 1, last = rows0.length;
+  o.onPages?.(pages);
+  while (last >= ps && rows.rows.length < maxRecords) {
+    pages++;
+    o.onPages?.(pages);
+    try { const got = await chunk(ctx, path, params, rows.rows.length, ps, st); rows.rows.push(...got); last = got.length; }
+    catch (e) {
+      if (!(e instanceof RMOutOfMemory)) throw e;
+      rows.rows.push(...e.rows);
+      if (!o.partialOk) { e.rows = [...rows.rows]; throw e; }
+      rows.partial = e.message; rows.totalKnown = false;
+      rows.rows.length = Math.min(rows.rows.length, maxRecords);
+      return [rows, rows.rows.length, pages, 200];
+    }
+  }
+  const read = rows.rows.length;
+  if (last < ps) rows.totalKnown = true;   // a short (or empty) page: that was all of it
+  else if (read > maxRecords) rows.totalKnown = false;
+  else {   // exactly at the cap after a full page: is there a row after it?
+    let after = true;
+    try {
+      const [s, , d] = await api(ctx, path, { ...params, pageSize: 1n, pageNumber: BigInt(read + 1) });
+      if (s === 204 || (s === 200 && Array.isArray(d) && !d.length)) after = false;
+    } catch (e) { if (!(e instanceof ToolError)) throw e; }   // cannot tell: say the total is unknown
+    rows.totalKnown = !after;
+  }
+  rows.more = read > maxRecords || !rows.totalKnown;
+  rows.rows.length = Math.min(read, maxRecords);
+  return [rows, rows.totalKnown ? read : rows.rows.length, pages, 200];
 }
 
 /** fetchRows(); if the API rejects orderingOptions for this resource (404 KeyNotFound), retry unsorted (the caller sorts locally). */

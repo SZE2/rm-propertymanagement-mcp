@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CMD, type Ctx } from "./context.ts";
 import { ToolError } from "./errors.ts";
-import { api, apiError, fetchRows } from "./fetch.ts";
+import { api, apiError, fetchRows, totalHeader } from "./fetch.ts";
 import { ratio } from "./fuzzy.ts";
 import { dumps, keyOf, parseJson, pyStr, truthy, type Cell, type Dict } from "./py.ts";
 import { cmpStr, flatten } from "./rows.ts";
@@ -309,7 +309,9 @@ export async function tResolve(ctx: Ctx, term: Cell = "", kind: Cell = "property
   if (occ && s === 400) { occ = false; [s, h, d] = await api(ctx, p, { filters: flt, fields, pageSize: 25n }); }   // never worse than the plain lookup
   if (s === 204 || d === null || d === "" || (Array.isArray(d) && !d.length) || (d instanceof Map && !d.size)) return `No ${k} matches '${t}'.`;
   if (s !== 200) throw new ToolError(apiError(s, d));
-  const list = d as Dict[];
+  const list = d as Dict[], tot = totalHeader(h);
+  // no total from Rent Manager: a full page of 25 may not be all of them
+  const of = tot !== null ? `${list.length} of ${tot}` : list.length < 25 ? `${list.length} of ${list.length}` : `first ${list.length}; more may exist`;
   let extra = "";
   if (k === "owner") {
     try {
@@ -327,9 +329,9 @@ export async function tResolve(ctx: Ctx, term: Cell = "", kind: Cell = "property
       return new Map<string, Cell>([["UnitID", r.get("UnitID") ?? null], ["unit", r.get("Name") ?? null], ["property", r.get("Property.Name") ?? null],
         ["PropertyID", r.get("PropertyID") ?? null], ["occupancy now", w], ["unit status", st]]);
     }).sort((a, b) => cmpStr(pyStr(a.get("property") ?? "").toLowerCase(), pyStr(b.get("property") ?? "").toLowerCase()) || cmpStr(pyStr(a.get("unit") ?? ""), pyStr(b.get("unit") ?? "")));
-    return `unit matches for '${t}' (${list.length} of ${h.get("x-total-results") ?? list.length}). "occupancy now" is Rent Manager's current status ` +
+    return `unit matches for '${t}' (${of}). "occupancy now" is Rent Manager's current status ` +
       `(vacant includes units reserved by a prospect or on a status hold); for another date use vacant_units or rent_roll. ` +
       `If several properties have this unit, ask which one or pass property=:\n${table(ctx, rows, 25)}`;
   }
-  return `${k} matches for '${t}' (${list.length} of ${h.get("x-total-results") ?? list.length}):\n${table(ctx, list.map((x) => flatten(x)), 25)}${extra}`;
+  return `${k} matches for '${t}' (${of}):\n${table(ctx, list.map((x) => flatten(x)), 25)}${extra}`;
 }
