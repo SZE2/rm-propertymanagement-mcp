@@ -232,7 +232,7 @@ async function readToEnd(ctx: Ctx, path: string, params: Params, o: FetchOpts, r
       if (!(e instanceof RMOutOfMemory)) throw e;
       rows.rows.push(...e.rows);
       if (!o.partialOk) { e.rows = [...rows.rows]; throw e; }
-      rows.partial = e.message; rows.totalKnown = false;
+      rows.partial = e.message; rows.totalKnown = false; rows.more = true;   // stopped before the end: the rest exists but was not read
       rows.rows.length = Math.min(rows.rows.length, maxRecords);
       return [rows, rows.rows.length, pages, 200];
     }
