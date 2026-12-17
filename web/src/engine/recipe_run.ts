@@ -5,7 +5,7 @@ import type { Ctx } from "./context.ts";
 import { parseDate } from "./dates.ts";
 import { clip, deliver, fitTable, INLINE_RESERVE, liftNotice, MAX_TEXT, save, showPlan } from "./deliver.ts";
 import { NotRun, ToolError } from "./errors.ts";
-import { api, capKind, capLine, checkFanout, fetchOrdered, rowLimit } from "./fetch.ts";
+import { api, capKind, capLine, checkFanout, fetchOrdered, isCapped, knownTotal, rowLimit, totalHeader } from "./fetch.ts";
 import { allScopeLabel, properties, resolvePropertyIds, scopeWarning } from "./props.ts";
 import { fixed, num, pyStr, round, type Cell, type Dict } from "./py.ts";
 import { rentTypeLabel } from "./query.ts";
@@ -334,7 +334,7 @@ async function markHeld(ctx: Ctx, rpath: string, model: string | undefined, qd: 
   if (n && mk.note) defNotes.push(mk.note.replace("{n}", String(n)) + (String(vals.get("as_of_is_today")) !== "True" ? " (judged by their unit status TODAY; a past status is not knowable)" : ""));
 }
 
-type Ext = { shown?: Row[]; flat?: Row[]; raw?: Cell[]; total?: number; nrec?: number; path?: string; capline?: string; notes?: string[]; newest?: boolean; partial?: boolean; pages?: number; cap?: string[]; open?: number | null };
+type Ext = { shown?: Row[]; flat?: Row[]; raw?: Cell[]; total?: number; nrec?: number; path?: string; capline?: string; notes?: string[]; newest?: boolean; partial?: boolean; pages?: number; more?: boolean; unknown?: boolean; cap?: string[]; open?: number | null };
 
 /** A recipe query, with renamed columns, extra fetches, marks, lookups and calc columns. ext: collect rows and cap info instead of text. */
 async function queryRenamed(ctx: Ctx, r: Recipe, qd: Record<string, any>, vals: Vals, flt: string, post: Record<string, any>, name: string, scope: string,
@@ -350,10 +350,10 @@ async function queryRenamed(ctx: Ctx, r: Recipe, qd: Record<string, any>, vals: 
   const [rowsObj, total0, pages] = await fetchOrdered(ctx, res.path, prm, { maxRecords: limit, newestCol: nc, partialOk: true });
   let total = total0;
   if (order && !prm.orderingOptions && !common.sort) lsort = order;
-  const rows = asRows(rowsObj);
+  const rows = asRows(rowsObj), kt = knownTotal(rowsObj, total);
   let capline = "";
-  if (rowsObj.partial) capline = `PARTIAL: only the first ${rows.length} of ${total >= rows.length ? total : "an unknown number of"} rows were read before Rent Manager stopped. ${rowsObj.partial}`;
-  else if (!rowsObj.single && total > rows.length) capline = capLine(ctx, rows.length, total, capKind(rowsObj, order), res.path, limit);
+  if (rowsObj.partial) capline = `PARTIAL: only the first ${rows.length} of ${kt !== null && kt >= rows.length ? kt : "an unknown number of"} rows were read before Rent Manager stopped. ${rowsObj.partial}`;
+  else if (!rowsObj.single && isCapped(rowsObj, total, rows.length)) capline = capLine(ctx, rows.length, kt, capKind(rowsObj, order), res.path, limit);
   if (capline && opts) (opts.cap ??= []).push(capline);
   let flat = rows.map((x) => flatten(x instanceof Map ? x : null));
   for (const f of flat) for (const k of [...fl.split(",").filter(Boolean), ...Object.keys(post.rename ?? {})]) if (!f.has(k)) f.set(k, null);
@@ -414,9 +414,9 @@ async function queryRenamed(ctx: Ctx, r: Recipe, qd: Record<string, any>, vals: 
   notes = [...notes, ...defNotes];
   const renamed = flat.map((f) => { const m: Row = new Map(); for (const [k, v] of f) m.set(Object.hasOwn(rename, k) ? rename[k] : k, v); return m; });
   if (opts) { opts.rows = shown; if (opts.no_total) tot = null; }
-  if (ext) { Object.assign(ext, { shown, flat, raw: [...rows], total, nrec: flat.length, path: res.path, capline, notes, newest: rowsObj.newest, partial: Boolean(rowsObj.partial), pages }); return ""; }
+  if (ext) { Object.assign(ext, { shown, flat, raw: [...rows], total, nrec: flat.length, path: res.path, capline, notes, newest: rowsObj.newest, partial: Boolean(rowsObj.partial), pages, more: rowsObj.more === true, unknown: kt === null }); return ""; }
   const [jp, cp] = save(ctx, name, rowsObj.single ?? rowsObj.rows, renamed);
-  const head = `${res.path}: ${flat.length} of ${total} record(s)${notes.length ? "; " + notes.join("; ") : ""}. Scope: ${scope}`;
+  const head = `${res.path}: ${flat.length} of ${kt === null ? "an unknown number of" : total} record(s)${notes.length ? "; " + notes.join("; ") : ""}. Scope: ${scope}`;
   const [lim, large] = showPlan(ctx, common.show, shown.length), [body, nshown] = fitTable(ctx, shown, lim, tot, MAX_TEXT - INLINE_RESERVE - head.length);
   return clip(`${head}\n${body}\n${deliver(ctx, shown, nshown, jp, cp, renamed, large)}\n(${secsSince(ctx, t0)}s, ${pages} page(s), live)`);
 }
@@ -436,12 +436,12 @@ async function amountSum(ctx: Ctx, p: string, flt: string): Promise<number | nul
   try { r = await api(ctx, p, { fields: "Amount", filters: flt, pageSize: 20000n }, 30); } catch (e) { if (e instanceof ToolError) return null; throw e; }
   const [s, h, d] = r;
   if (s === 204) return 0;
-  if (s !== 200 || !Array.isArray(d) || parseInt(h.get("x-total-results") || String(d.length), 10) > d.length) return null;
+  if (s !== 200 || !Array.isArray(d) || (totalHeader(h) ?? (d.length >= 20000 ? Infinity : d.length)) > d.length) return null;   // no total and a full page: more may exist
   return sumAmount(d as Row[]);
 }
 /** Opening balance: what the ledger held before the first listed row, so RunningBalance is the ledger's own balance. */
 async function ledgerOpening(ctx: Ctx, tid: Cell, p: string, ext: Ext, since: string, until: string): Promise<number | null> {
-  const capped = ext.total! > ext.nrec!;
+  const capped = ext.more || ext.total! > ext.nrec!;
   if (!(capped || since || until)) return 0;
   const listed = sumAmount(ext.flat!);
   if (ext.newest || !capped) {
@@ -470,7 +470,7 @@ async function ledgerRecipe(ctx: Ctx, r: Recipe, vals: Vals, flt: string, post: 
   let next = 0;
   await Promise.all(Array.from({ length: Math.max(1, Math.min(4, tenants.length)) }, async () => { while (next < tenants.length) { const i = next++; exts[i] = await one(tenants[i]); } }));
   const shown: Row[] = [], raw: Cell[] = [], caps: string[] = [], ends: [string, number][] = [], unknown: string[] = [];
-  let totalAll = 0, nrecAll = 0;
+  let totalAll = 0, nrecAll = 0, totalUnknown = false;
   tenants.forEach(([, label], i) => {
     const e = exts[i];
     if (!e.shown?.length && !e.total) { ends.push([label, 0]); return; }
@@ -483,9 +483,9 @@ async function ledgerRecipe(ctx: Ctx, r: Recipe, vals: Vals, flt: string, post: 
       shown.push(multi ? new Map<string, Cell>([["Tenant", label], ...row]) : row);
     }
     ends.push([label, round(base + sumAmount(e.flat!), 2)]);
-    raw.push(...e.raw!); totalAll += e.total!; nrecAll += e.nrec!;
+    raw.push(...e.raw!); totalAll += e.total!; nrecAll += e.nrec!; totalUnknown ||= Boolean(e.unknown);
     for (const c of e.cap!) caps.push((multi ? `${label}: ` : "") + c);
-    if (e.cap!.length && e.total! > e.nrec! && !e.partial)
+    if (e.cap!.length && (e.more || e.total! > e.nrec!) && !e.partial)
       caps[caps.length - 1] += ` The running balance shown is the ledger's own (opening balance ${op !== null ? fixed(op, 2) : "unavailable"} of the older rows included); the older rows are not listed.`;
   });
   if (unknown.length) caps.push(`Opening balance could not be read for ${unknown.join(", ")}: RunningBalance there starts at 0 at the oldest row shown.`);
@@ -500,7 +500,7 @@ async function ledgerRecipe(ctx: Ctx, r: Recipe, vals: Vals, flt: string, post: 
   }
   if (!shown.length && !raw.length) return `(no ledger rows for these tenants${since || until ? " in that date range" : ""})\nScope: ${scope}`;
   const [jp, cp] = save(ctx, name, raw, shown);
-  const head = `Tenants/{id}/Transactions: ${nrecAll} of ${totalAll} record(s) for ${tenants.length} tenant(s). Scope: ${scope}`;
+  const head = `Tenants/{id}/Transactions: ${nrecAll} of ${totalUnknown ? "an unknown number of" : totalAll} record(s) for ${tenants.length} tenant(s). Scope: ${scope}`;
   const [lim, large] = showPlan(ctx, common.show, shown.length), [body, nshown] = fitTable(ctx, shown, lim, null, MAX_TEXT - INLINE_RESERVE - head.length);
   return clip(`${head}\n${body}\n${deliver(ctx, shown, nshown, jp, cp, shown, large)}\n(${secsSince(ctx, t0)}s, live)`);
 }

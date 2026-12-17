@@ -7,7 +7,7 @@ import { chargeFamily, loadChargeFamilies, type Families } from "./charges.ts";
 import { expandDates, parseDate } from "./dates.ts";
 import { clip, deliver, fitTable, liftNotice, MAX_TEXT, INLINE_RESERVE, save, showPlan } from "./deliver.ts";
 import { ToolError } from "./errors.ts";
-import { api, apiError, capKind, capLine, checkFanout, fetchOrdered, rowLimit } from "./fetch.ts";
+import { api, apiError, capKind, capLine, checkFanout, fetchOrdered, fetchRows, isCapped, knownTotal, rowLimit, totalHeader } from "./fetch.ts";
 import { allScopeLabel, properties } from "./props.ts";
 import { fixed, keyOf, num, pyStr, round, truthy, type Cell, type Dict } from "./py.ts";
 import { findResource, fetchPostCols, normalizeIn, splitTop, today, validate, type Resource } from "./resource.ts";
@@ -45,12 +45,18 @@ export async function tCount(ctx: Ctx, resource: string, filters = ""): Promise<
   if (probs.length) throw new ToolError("Fix and retry:\n- " + probs.join("\n- "));
   const key = idKey(ctx, r);
   const [s, h, d] = await api(ctx, r.path, { filters: flt, pageSize: 1n, ...(key ? { fields: key } : {}) }, 10);
-  let n: number;
+  let n: number | string, how = "";
   if (s === 204) n = 0;
   else if (s !== 200) throw new ToolError(apiError(s, d));
-  else n = parseInt(h.get("x-total-results") || String(Array.isArray(d) ? d.length : 1), 10);
+  else if (totalHeader(h) !== null) n = totalHeader(h)!;
+  else if (!Array.isArray(d)) n = 1;
+  else {   // Rent Manager sent no total: count the rows page by page (only the ID column), up to RM_MAX_ROWS_HARD
+    const [rows, tot] = await fetchRows(ctx, r.path, { filters: flt, ...(key ? { fields: key } : {}) }, { maxRecords: ctx.maxRowsHard });
+    n = rows.more ? `at least ${rows.rows.length}` : tot;
+    how = `; counted page by page (Rent Manager sent no total)${rows.more ? `, stopped at ${ctx.maxRowsHard} (RM_MAX_ROWS_HARD): add filters for an exact count` : ""}`;
+  }
   const scope = (await scopeFromFilters(ctx, flt, key)) || (await allScopeLabel(ctx));
-  return `count ${r.path}${flt ? " where " + flt : ""} = ${n}\nScope: ${scope}\n(${seconds(ctx, t0)}s, live)`;
+  return `count ${r.path}${flt ? " where " + flt : ""} = ${n}\nScope: ${scope}\n(${seconds(ctx, t0)}s, live${how})`;
 }
 
 const d10 = (v: Cell | undefined) => Array.from(truthy(v) ? pyStr(v!) : "").slice(0, 10).join("");
@@ -258,6 +264,7 @@ export async function queryOne(ctx: Ctx, resource: string, filters0 = "", kw: Qu
   if (order && !params.orderingOptions) sort = sort || order;   // the API could not sort this resource
   const raw: Cell = rowsObj.single ?? rowsObj.rows, rows: Cell[] = rowsObj.single ? [rowsObj.single] : rowsObj.rows;
   const nrec = rows.length, flat = flattenRows(rows);
+  const kt = knownTotal(rowsObj, total), capped = isCapped(rowsObj, total, nrec), totTxt = kt === null ? "an unknown number of" : String(kt);
   const preExplode = flat.length !== nrec ? `${nrec} row(s) spread over ${flat.length} lines: one line per child of a one-to-many embed, parent columns repeated` : "";
   for (const f of flat) for (const k of fl.split(",").filter(Boolean)) if (!f.has(k)) f.set(k, null);   // requested fields always present as columns
   if (lsort) sort = sort || lsort;
@@ -266,10 +273,10 @@ export async function queryOne(ctx: Ctx, resource: string, filters0 = "", kw: Qu
   let lead = "";
   const gotNewest = rowsObj.newest;
   if (gotNewest && !mrfCol && newestCol && flat.length && flat[0].has(newestCol)) mrfCol = newestCol;
-  if (rowsObj.partial) lead = `PARTIAL: only the first ${nrec} of ${total >= nrec ? total : "an unknown number of"} rows were read before Rent Manager stopped. ${rowsObj.partial}\n`;
-  else if (total > nrec) {
+  if (rowsObj.partial) lead = `PARTIAL: only the first ${nrec} of ${kt !== null && kt >= nrec ? kt : "an unknown number of"} rows were read before Rent Manager stopped. ${rowsObj.partial}\n`;
+  else if (capped) {
     const kind = capKind(rowsObj, order);
-    lead = capLine(ctx, nrec, total, kind, r.path, maxRecords) + "\n";
+    lead = capLine(ctx, nrec, kt, kind, r.path, maxRecords) + "\n";
     if (kind === "first" && (mrfCol || lsort || newestCol)) preNotes.push("the newest rows could not be selected (the API cannot sort this resource); add filters (property/date) to reach them");
   }
   let shown: Row[], tot: Row | null, notes: string[], jp: string, cp: string | null, summ: Row[] = [];
@@ -281,7 +288,7 @@ export async function queryOne(ctx: Ctx, resource: string, filters0 = "", kw: Qu
     else summ = summarizeLedger(ctx, flat);
     [shown, tot, notes] = postProcess(summ, opts);
     notes.unshift(`summary=${summary} of ${flat.length} row(s)${summary === "rent" ? "; total_rent = tenant_portion + subsidy_portion (subsidy IS rent)" : ""}`);
-    if (total > nrec) notes.splice(1, 0, `PARTIAL: only ${nrec} of ${total} source rows were read, so the summary is incomplete (add filters)`);
+    if (capped) notes.splice(1, 0, `PARTIAL: only ${nrec} of ${totTxt} source rows were read, so the summary is incomplete (add filters)`);
     if (summary === "rent") {
       if (sinfo.not_counted?.length) notes.push("NOT counted as rent: " + sinfo.not_counted.slice(0, 12).map(([c, d, n]) => `${c}${d && d !== c ? " " + d : ""} (${n} tenants)`).join(", ") + " (edit local/charge_types.json to change)");
       if (sts === null) notes.push("tenant status could not be checked (moved-out tenants with open-ended charges are not flagged)");
@@ -292,11 +299,11 @@ export async function queryOne(ctx: Ctx, resource: string, filters0 = "", kw: Qu
     [shown, tot, notes] = postProcess(flat, { ...opts, newest_first: mrfCol && !sort && !group_by ? mrfCol : undefined });
     [jp, cp] = save(ctx, save_as || r.path.replace(/^\/+|\/+$/g, "").replaceAll("/", "_"), raw, flat);
   }
-  if ((first_per || lsort) && !mrfCol && !summary && total > nrec && !gotNewest)
-    preNotes.push(`INCOMPLETE: ${first_per ? "first_per" : "descending sort"} applied to only ${nrec} of ${total} rows (max_records cap): raise max_records or add filters`);
+  if ((first_per || lsort) && !mrfCol && !summary && capped && !gotNewest)
+    preNotes.push(`INCOMPLETE: ${first_per ? "first_per" : "descending sort"} applied to only ${nrec} of ${totTxt} rows (max_records cap): raise max_records or add filters`);
   notes = [...preNotes, ...notes];
   const scope = _scope || (await scopeFromFilters(ctx, flt, idKey(ctx, r))) || (r.id ? `record ${r.id}` : await allScopeLabel(ctx));
-  let head = `${r.path}: ${nrec} of ${total} record(s)${notes.length ? "; " + notes.join("; ") : ""}. Scope: ${scope}`;
+  let head = `${r.path}: ${nrec} of ${totTxt} record(s)${notes.length ? "; " + notes.join("; ") : ""}. Scope: ${scope}`;
   if (r.status === 204 && !flat.length) head += "\nNote: this resource returned no rows at index time too; the API user may lack the privilege or property access.";
   const hint = fl || group_by || columns || !flat.length || summary ? "" : "\nTip: pass fields='A,B,C' to limit columns (faster, larger pages).";
   const pre = `${lead}${head}\n`;
