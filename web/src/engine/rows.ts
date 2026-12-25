@@ -19,6 +19,18 @@ export const cmpStr = (a: string, b: string) => {
   return x.length - y.length;
 };
 
+// ---- the Rent Manager records a row names (weblinks.ts builds the links): kept beside the row, so no column step can lose them
+export type Rec = { type: string; id: string };
+type Records = { about: boolean; all: Rec[] };   // about: all[0] is the record this row is about
+const records = new WeakMap<Row, Records>();
+export const recordsOf = (r: Row) => records.get(r);
+export const setRecords = (r: Row, x: Records) => { records.set(r, x); };
+export const carryRecords = <T extends Row>(from: Row, to: T): T => { const x = records.get(from); if (x) records.set(to, x); return to; };
+/** Which record types a group_by column can name: a grouped row is about a record only if the column names its type. */
+const NAMES: [RegExp, string[]][] = [[/tenant|customer|account|resident/i, ["tenant", "prospect", "owner"]], [/prospect/i, ["prospect"]], [/owner/i, ["owner"]], [/vendor|payee/i, ["vendor"]],
+  [/unit(?!.*(type|status|count))|^SubEntities/i, ["unit"]], [/prop(?!.*(type|group|status))|^Entities/i, ["property"]], [/journal/i, ["journal"]], [/bill/i, ["bill"]], [/check/i, ["check"]], [/deposit/i, ["deposit"]]];
+const namedBy = (cols: string[]) => new Set(cols.flatMap((c) => NAMES.filter(([re]) => re.test(c)).flatMap(([, t]) => t)));
+
 /** One raw row -> one flat row (nested objects as dotted columns, up to 3 levels). */
 export function flatten(row: Dict | null, prefix = "", out: Row = new Map(), depth = 0): Row {
   for (const [k, v] of row ?? []) {
@@ -117,7 +129,7 @@ export function postProcess(input: Row[], o: PostOpts = {}): [Row[], Row | null,
   const notes: string[] = [];
   const allk: string[] = [], seenK = new Set<string>();
   for (const r of input) for (const k of r.keys()) if (!seenK.has(k)) { seenK.add(k); allk.push(k); }
-  let rows = input.map((r) => (r.size === allk.length ? r : new Map(allk.map((k): [string, Cell] => [k, r.get(k) ?? null]))));
+  let rows = input.map((r) => (r.size === allk.length ? r : carryRecords(r, new Map(allk.map((k): [string, Cell] => [k, r.get(k) ?? null])))));
   const unknown = (what: string, c: string) => new ToolError(`${what} '${c}'. Did you mean: ${didYouMean(c, rows[0].keys())}`);
   let sort = o.sort;
   if (o.where) {
@@ -144,14 +156,14 @@ export function postProcess(input: Row[], o: PostOpts = {}): [Row[], Row | null,
     }
     notes.push(`where ${o.where}`, ...miss);
   }
-  if (o.rename) { const rn = o.rename; rows = rows.map((r) => { const m: Row = new Map(); for (const [k, v] of r) m.set(Object.hasOwn(rn, k) ? rn[k] : k, v); return m; }); }
+  if (o.rename) { const rn = o.rename; rows = rows.map((r) => { const m: Row = new Map(); for (const [k, v] of r) m.set(Object.hasOwn(rn, k) ? rn[k] : k, v); return carryRecords(r, m); }); }
   let total: Row | null = null;
   if (o.group_by) {
     const gcols = o.group_by.split(",").map((g) => g.trim()).filter(Boolean);
     const scols = (o.sum_cols ?? "").split(",").map((s) => s.trim()).filter(Boolean);
     const dcol = (o.count_distinct ?? "").trim(), dname = "distinct_" + dcol;
     if (rows.length) for (const c of [...gcols, ...scols, ...(dcol ? [dcol] : [])]) if (!rows[0].has(c)) throw unknown("Unknown column", c);
-    const groups = new Map<string, { key: (Cell | undefined)[]; g: Row }>(), seen = new Map<string, Set<string>>(), allseen = new Set<string>();
+    const groups = new Map<string, { key: (Cell | undefined)[]; g: Row; recs: Rec[] }>(), seen = new Map<string, Set<string>>(), allseen = new Set<string>();
     let nokey = 0;
     for (const r of rows) {
       const k = gcols.map((g) => r.get(g)), kk = k.map(keyOf).join("\u0000");
@@ -159,8 +171,8 @@ export function postProcess(input: Row[], o: PostOpts = {}): [Row[], Row | null,
       if (!e) {
         const g: Row = new Map(gcols.map((c, i): [string, Cell] => [c, k[i] ?? null]));
         g.set("count", 0n); if (dcol) g.set(dname, 0n); for (const s of scols) g.set(s, 0);
-        groups.set(kk, (e = { key: k, g }));
-      }
+        groups.set(kk, (e = { key: k, g, recs: records.get(r)?.all ?? [] }));
+      } else if (e.recs.length) { const all = records.get(r)?.all ?? []; e.recs = e.recs.filter((x) => all.some((y) => y.type === x.type && y.id === x.id)); }   // only what every row of the group shares
       const g = e.g;
       g.set("count", (g.get("count") as bigint) + 1n);
       if (dcol) {
@@ -181,7 +193,8 @@ export function postProcess(input: Row[], o: PostOpts = {}): [Row[], Row | null,
     const nblank = vals.filter((e) => e.key.every(blank)).reduce((a, e) => a + (e.g.get("count") as bigint), 0n);
     if (nblank) notes.push(`${nblank} row(s) have an empty ${o.group_by} (shown as a blank group)`);
     if (dcol) notes.push(`${dname} = distinct non-empty ${dcol} per group; TOTAL counts each ${dcol} once even if it is in several groups${nokey ? `; ${nokey} row(s) without a ${dcol} not counted` : ""}`);
-    rows = vals.map((e) => e.g);
+    const named = namedBy(gcols);
+    rows = vals.map((e) => { const all = e.recs.filter((x) => named.has(x.type)); if (all.length) records.set(e.g, { about: true, all }); return e.g; });
     for (const r of rows) for (const s of scols) r.set(s, round(r.get(s) as number, 2));
     if (!sort) sort = "-" + (scols[0] ?? "count");
     notes.push(`grouped by ${o.group_by}`);
@@ -248,7 +261,7 @@ export function postProcess(input: Row[], o: PostOpts = {}): [Row[], Row | null,
       const bad = cols.filter((c) => !rows[0].has(c));
       if (bad.length) throw new ToolError(`Unknown column(s) ${repr(bad)}. Available: ${[...rows[0].keys()].slice(0, 60).join(", ")}`);
     }
-    rows = rows.map((r) => new Map(cols.map((c): [string, Cell] => [c, r.get(c) ?? null])));
+    rows = rows.map((r) => carryRecords(r, new Map(cols.map((c): [string, Cell] => [c, r.get(c) ?? null]))));
   }
   if (o.top) rows = rows.slice(0, Math.trunc(Number(o.top)));
   return [rows, total, notes];

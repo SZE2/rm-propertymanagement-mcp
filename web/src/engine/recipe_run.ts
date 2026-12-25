@@ -3,16 +3,17 @@
 // server.py t_run_recipe ... _ledger_recipe.
 import type { Ctx } from "./context.ts";
 import { parseDate } from "./dates.ts";
-import { clip, deliver, fitTable, INLINE_RESERVE, liftNotice, MAX_TEXT, save, showPlan } from "./deliver.ts";
+import { clip, deliver, INLINE_RESERVE, liftNotice, MAX_TEXT, save, showPlan } from "./deliver.ts";
 import { NotRun, ToolError } from "./errors.ts";
 import { api, capKind, capLine, checkFanout, fetchOrdered, isCapped, knownTotal, rowLimit, totalHeader } from "./fetch.ts";
 import { allScopeLabel, properties, resolvePropertyIds, scopeWarning } from "./props.ts";
 import { fixed, num, pyStr, round, type Cell, type Dict } from "./py.ts";
 import { rentTypeLabel } from "./query.ts";
 import { findResource, today, validate } from "./resource.ts";
-import { flatten, postProcess, pySum, type Row } from "./rows.ts";
+import { carryRecords, flatten, postProcess, pySum, type Row } from "./rows.ts";
 import { buildReportParams, propParam, reportBy, runReportChunked, splitChunks, stateReminder, tRunReport, auditNoteFor, type ReportOpts } from "./reports.ts";
 import { reportHint } from "./spec.ts";
+import { fitLinked, linkField, noteRecords, withLinks } from "./weblinks.ts";
 import { loadChargeFamilies } from "./charges.ts";
 import path from "node:path";
 import { computeFacts, fill, hasPeriod, jsonStr, loadRecipes, money, parseBasis, recipeKey, recipeSpec, renderHeadline, resolveTenant, tenantTerms,
@@ -242,7 +243,7 @@ async function runBundle(ctx: Ctx, r: Recipe, vals: Vals, _show: unknown, t0: nu
     const p = Object.fromEntries(Object.entries(part.params ?? {}).map(([k, v]) => [k, fill(v, vals)]).filter(([, v]) => !blank(v)));
     const t1 = ctx.now().getTime(), label = part.label || part.recipe;
     let res: RecipeResult;
-    try { res = { ...(await runRecipeResult(ctx, part.recipe, p, false, part.show ?? 15)), ok: true }; }
+    try { res = { ...(await runRecipeResult({ ...ctx, linkLines: true }, part.recipe, p, false, part.show ?? 15)), ok: true }; }
     catch (e) { res = { ok: false, text: `FAILED: ${(e as Error).message}`, headline: "", facts: new Map(), scope: null, error: (e as Error).message }; }   // one failed part never hides the others
     return { ...res, label, secs: (ctx.now().getTime() - t1) / 1000 };
   };
@@ -347,6 +348,8 @@ async function queryRenamed(ctx: Ctx, r: Recipe, qd: Record<string, any>, vals: 
   if (probs.length) throw new ToolError("Recipe query invalid (fix recipe file):\n- " + probs.join("\n- "));
   const prm: Record<string, Cell | undefined> = { fields: fl, embeds: em, filters: flt2, orderingOptions: order };
   const limit = recLimit(ctx, qd, vals), nc = post.newest_first && order === post.newest_first ? post.newest_first : "";   // keep the NEWEST rows under the cap
+  const linkKey = linkField(ctx, res.model, fl);   // the ID a link needs, fetched but not shown
+  if (linkKey) prm.fields = `${fl},${linkKey}`;
   const [rowsObj, total0, pages] = await fetchOrdered(ctx, res.path, prm, { maxRecords: limit, newestCol: nc, partialOk: true });
   let total = total0;
   if (order && !prm.orderingOptions && !common.sort) lsort = order;
@@ -357,9 +360,13 @@ async function queryRenamed(ctx: Ctx, r: Recipe, qd: Record<string, any>, vals: 
   if (capline && opts) (opts.cap ??= []).push(capline);
   let flat = rows.map((x) => flatten(x instanceof Map ? x : null));
   for (const f of flat) for (const k of [...fl.split(",").filter(Boolean), ...Object.keys(post.rename ?? {})]) if (!f.has(k)) f.set(k, null);
+  const src = { model: res.model, ctrl: res.ctrl, id: res.id };
+  noteRecords(ctx, flat, src);
+  if (linkKey) for (const f of flat) f.delete(linkKey);
   const al = post.also, defNotes: string[] = [];
   if (al && String(vals.get("as_of_is_today")) === "True") {   // reserved/held units are physically vacant; only knowable for today
     const added = await alsoRows(ctx, r, qd, al, vals, flat, res.path, res.model);
+    noteRecords(ctx, added, src);
     flat = [...flat, ...added];
     if (added.length) { total += added.length; defNotes.push(`includes ${added.length} reserved/held unit(s) that the strict vacancy filter leaves out`); }
   } else if (al) {   // a past date: only the strict filter exists; say so with the difference to today (no silent switch)
@@ -412,13 +419,13 @@ async function queryRenamed(ctx: Ctx, r: Recipe, qd: Record<string, any>, vals: 
   } else [shown, tot, notes] = postProcess(flat, { columns: common.columns, rename, group_by: common.group_by, sum_cols: common.sum, sort: common.sort || lsort || "",
     top: common.top, where: common.where, running: post.running, newest_first: post.newest_first || undefined });
   notes = [...notes, ...defNotes];
-  const renamed = flat.map((f) => { const m: Row = new Map(); for (const [k, v] of f) m.set(Object.hasOwn(rename, k) ? rename[k] : k, v); return m; });
+  const renamed = flat.map((f) => { const m: Row = new Map(); for (const [k, v] of f) m.set(Object.hasOwn(rename, k) ? rename[k] : k, v); return carryRecords(f, m); });
   if (opts) { opts.rows = shown; if (opts.no_total) tot = null; }
   if (ext) { Object.assign(ext, { shown, flat, raw: [...rows], total, nrec: flat.length, path: res.path, capline, notes, newest: rowsObj.newest, partial: Boolean(rowsObj.partial), pages, more: rowsObj.more === true, unknown: kt === null }); return ""; }
-  const [jp, cp] = save(ctx, name, rowsObj.single ?? rowsObj.rows, renamed);
+  const saved = withLinks(ctx, renamed), linked = withLinks(ctx, shown), [jp, cp] = save(ctx, name, rowsObj.single ?? rowsObj.rows, saved);
   const head = `${res.path}: ${flat.length} of ${kt === null ? "an unknown number of" : total} record(s)${notes.length ? "; " + notes.join("; ") : ""}. Scope: ${scope}`;
-  const [lim, large] = showPlan(ctx, common.show, shown.length), [body, nshown] = fitTable(ctx, shown, lim, tot, MAX_TEXT - INLINE_RESERVE - head.length);
-  return clip(`${head}\n${body}\n${deliver(ctx, shown, nshown, jp, cp, renamed, large)}\n(${secsSince(ctx, t0)}s, ${pages} page(s), live)`);
+  const [lim, large] = showPlan(ctx, common.show, shown.length), [body, nshown, links] = fitLinked(ctx, shown, linked, lim, tot, MAX_TEXT - INLINE_RESERVE - head.length, cp, saved);
+  return clip(`${head}\n${body}${links}\n${deliver(ctx, linked, nshown, jp, cp, saved, large)}\n(${secsSince(ctx, t0)}s, ${pages} page(s), live)`);
 }
 
 const sumAmount = (rows: Row[]) => { const t = pySum(rows.map((x) => { const n = num(x.get("Amount")); return n === null || n === 0 ? 0 : n; })); return typeof t === "bigint" ? Number(t) : round(t, 2); };
@@ -480,7 +487,7 @@ async function ledgerRecipe(ctx: Ctx, r: Recipe, vals: Vals, flt: string, post: 
     for (const row of e.shown!) {
       const rb = row.get("RunningBalance");
       if (row.has("RunningBalance") && rb !== null && rb !== undefined) row.set("RunningBalance", round(Number(rb) + base, 2));
-      shown.push(multi ? new Map<string, Cell>([["Tenant", label], ...row]) : row);
+      shown.push(multi ? carryRecords(row, new Map<string, Cell>([["Tenant", label], ...row])) : row);
     }
     ends.push([label, round(base + sumAmount(e.flat!), 2)]);
     raw.push(...e.raw!); totalAll += e.total!; nrecAll += e.nrec!; totalUnknown ||= Boolean(e.unknown);
@@ -499,8 +506,8 @@ async function ledgerRecipe(ctx: Ctx, r: Recipe, vals: Vals, flt: string, post: 
     opts.headline = `${shown.length} ledger transactions (newest first unless oldest_first); ending running balance ${money(ends[0][1])}.`;
   }
   if (!shown.length && !raw.length) return `(no ledger rows for these tenants${since || until ? " in that date range" : ""})\nScope: ${scope}`;
-  const [jp, cp] = save(ctx, name, raw, shown);
+  const linked = withLinks(ctx, shown), [jp, cp] = save(ctx, name, raw, linked);
   const head = `Tenants/{id}/Transactions: ${nrecAll} of ${totalUnknown ? "an unknown number of" : totalAll} record(s) for ${tenants.length} tenant(s). Scope: ${scope}`;
-  const [lim, large] = showPlan(ctx, common.show, shown.length), [body, nshown] = fitTable(ctx, shown, lim, null, MAX_TEXT - INLINE_RESERVE - head.length);
-  return clip(`${head}\n${body}\n${deliver(ctx, shown, nshown, jp, cp, shown, large)}\n(${secsSince(ctx, t0)}s, live)`);
+  const [lim, large] = showPlan(ctx, common.show, shown.length), [body, nshown, links] = fitLinked(ctx, shown, linked, lim, null, MAX_TEXT - INLINE_RESERVE - head.length, cp, linked);
+  return clip(`${head}\n${body}${links}\n${deliver(ctx, linked, nshown, jp, cp, linked, large)}\n(${secsSince(ctx, t0)}s, live)`);
 }

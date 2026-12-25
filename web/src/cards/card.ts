@@ -3,7 +3,7 @@
 // fetches the rest itself through read_result (the rows go to the card, not into the assistant's context).
 // Every value goes in through textContent (never innerHTML): a cell can hold any text from Rent Manager.
 import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
-import { agingOf, agingParts, rankColumn, asStats, treeItems, treeOf, columnKind, formatCell, humanize, isNumericKind, mainBlock, parseAnswer, parsePage, sortKey, type Block, type Kind } from "./parse.ts";
+import { agingOf, agingParts, rankColumn, asStats, treeItems, treeOf, columnKind, formatCell, humanize, isNumericKind, isRecordLink, mainBlock, parseAnswer, parsePage, sortKey, type Block, type Kind } from "./parse.ts";
 
 const MAX_ROWS = 5000, MAX_PAGES = 25;
 const root = document.getElementById("root")!;
@@ -50,6 +50,11 @@ function renderTable(b: Block, filter: () => string): Drawn {
   let rank = -1, rankMax = 0;
   const cell = (r: string[], i: number) => {
     const raw = r[i] ?? "", k = kinds[i];
+    if (isRecordLink(raw) && app.getHostCapabilities()?.openLinks) {   // the app opens it (the card itself may not navigate); without support the address stays as text
+      const td = el("td"), a = el("a", "", "Open"); a.href = raw.trim(); a.title = raw.trim(); a.rel = "noreferrer";
+      a.addEventListener("click", (e) => { e.preventDefault(); void app.openLink({ url: raw.trim() }).catch(() => { a.replaceWith(raw.trim()); }); });
+      td.append(a); return td;
+    }
     const td = el("td", isNumericKind(k) ? "num" : k === "id" ? "id" : "", formatCell(k, raw));
     if (k === "money" && sortKey(raw) as number < 0) td.classList.add("neg");
     const v = sortKey(raw);
@@ -103,8 +108,9 @@ let app: App;
 async function fetchRest(rid: string, header: string[], have: string[][], expected: number): Promise<string[][] | null> {
   // offset 0: the saved table as the engine keeps it (the inline rows are formatted to fit the reply; refetching keeps one shape)
   const rows: string[][] = []; let offset: number | null = 0, pages = 0;
+  const links = header.some((h) => h.endsWith("_link")) && !header.some((h) => h.includes(",")) ? { columns: header.join(",") } : {};   // a page may leave links out unless asked
   while (offset !== null && pages < MAX_PAGES && rows.length < MAX_ROWS) {
-    const r = await app.callServerTool({ name: "read_result", arguments: { result_id: rid, offset, max_chars: 60000 } });
+    const r = await app.callServerTool({ name: "read_result", arguments: { result_id: rid, offset, max_chars: 60000, ...links } });
     const text = (r.content ?? []).map((c) => (c.type === "text" ? c.text : "")).join("\n");
     const page = r.isError ? null : parsePage(text);
     if (!page) return null;
