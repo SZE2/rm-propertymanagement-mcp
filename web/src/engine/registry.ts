@@ -87,6 +87,17 @@ const paramLine = (name: string, p: { type?: string; default?: unknown; descript
 const ints = (v: unknown): any => (typeof v === "number" && Number.isInteger(v) ? BigInt(v) : Array.isArray(v) ? v.map(ints)
   : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, ints(x)])) : v);
 
+/** query spellings agents guess. "Field desc" in sort/orderby = -Field. limit = rows wanted in the answer: top when a local step
+ *  (sort, group, filter, total, descending non-date order) must see every row first, else max_records (reads no more than needed). */
+function queryArgs(args: Args) {
+  for (const k of ["sort", "orderby"]) if (typeof args[k] === "string")
+    args[k] = args[k].split(",").map((c: string) => c.replace(/^\s*[-+]*([\w.]+)\s+(asc|desc)(?:ending)?\s*$/i, (_, f, d) => (d.toLowerCase() === "desc" ? "-" : "") + f)).join(",");
+  if (!("limit" in args)) return;
+  const local = ["sort", "group_by", "sum", "where", "first_per", "count_distinct", "summary"].some((k) => args[k]) || /^\s*-(?!.*date)/i.test(String(args.orderby ?? ""));
+  const to = local ? "top" : "max_records";
+  if (!(to in args)) { args[to] = args.limit; delete args.limit; }
+}
+
 /** One tool call -> its text (throws ToolError / NotRun like the engine's call_tool). */
 export async function callTool(ctx0: Ctx, name: string, args0: Args = {}): Promise<string> {
   const def = META.tools.find((t) => t.name === name), handler = HANDLERS[name];
@@ -96,6 +107,7 @@ export async function callTool(ctx0: Ctx, name: string, args0: Args = {}): Promi
   let locArg = args.location; delete args.location;
   if (NO_LOCATION.has(name)) locArg = undefined;
   for (const [a, b] of Object.entries(META.ARG_ALIASES[name] ?? {})) if (a in args && !(b in args)) { args[b] = args[a]; delete args[a]; }
+  if (name === "query") queryArgs(args);
   if (name === "run_recipe") {
     args = flattenRecipeArgs(ctx0.root, args);
     const recs = loadRecipes(ctx0.root);
