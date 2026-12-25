@@ -321,7 +321,7 @@ async function runReport(ctx: Ctx, rep: Report, a: ReportArgs, label: string | n
   if (!gname) { let best = -1; for (const [k, v] of flatAll) if (v.length > best) { best = v.length; gname = k; } }
   if (!flatAll.has(gname)) throw new ToolError(`No grid '${gname}'. Grids: ${[...flatAll.keys()].join(", ")}`);
   const main = flatAll.get(gname)!;
-  noteRecords(ctx, main, { report: rep.name });
+  noteRecords(ctx, main, { report: rep.name, params });
   let [shown, tot, notes] = postProcess(main, { columns: a.columns, rename: a.rename ?? undefined, group_by: a.group_by, sum_cols: a.sum, sort: a.sort, top: a.top, where: a.where });
   opts.rows = shown;   // the facts source for recipes: post-processed rows, before the display limit
   if (opts.no_total) tot = null;
@@ -334,7 +334,7 @@ async function runReport(ctx: Ctx, rep: Report, a: ReportArgs, label: string | n
   for (const [k, v] of flatAll) if (k !== gname && v.length > 0 && v.length <= 5 && !opts.no_small_grids) out.push(`${k}:\n${table(ctx, v, 5)}`);
   if (main.length && !(a.columns || a.group_by)) out.push("Columns: " + [...main[0].keys()].slice(0, 60).join(", "));
   const [lim, large] = showPlan(ctx, a.show, shown.length);
-  const [body, nshown, links] = fitLinked(ctx, shown, linked, lim, tot, MAX_TEXT - INLINE_RESERVE - out.join("\n").length, cp, saved);
+  const [body, nshown, links] = fitLinked(ctx, shown, linked, lim, tot, MAX_TEXT - INLINE_RESERVE - out.join("\n").length, jp, cp, saved);
   out.push(body + links, deliver(ctx, linked, nshown, jp, cp, saved, large), `(${secs()}s, live)`);
   return clip(out.join("\n") + auditNoteFor(rep.name));
 }

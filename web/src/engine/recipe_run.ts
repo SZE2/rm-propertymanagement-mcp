@@ -424,7 +424,7 @@ async function queryRenamed(ctx: Ctx, r: Recipe, qd: Record<string, any>, vals: 
   if (ext) { Object.assign(ext, { shown, flat, raw: [...rows], total, nrec: flat.length, path: res.path, capline, notes, newest: rowsObj.newest, partial: Boolean(rowsObj.partial), pages, more: rowsObj.more === true, unknown: kt === null }); return ""; }
   const saved = withLinks(ctx, renamed), linked = withLinks(ctx, shown), [jp, cp] = save(ctx, name, rowsObj.single ?? rowsObj.rows, saved);
   const head = `${res.path}: ${flat.length} of ${kt === null ? "an unknown number of" : total} record(s)${notes.length ? "; " + notes.join("; ") : ""}. Scope: ${scope}`;
-  const [lim, large] = showPlan(ctx, common.show, shown.length), [body, nshown, links] = fitLinked(ctx, shown, linked, lim, tot, MAX_TEXT - INLINE_RESERVE - head.length, cp, saved);
+  const [lim, large] = showPlan(ctx, common.show, shown.length), [body, nshown, links] = fitLinked(ctx, shown, linked, lim, tot, MAX_TEXT - INLINE_RESERVE - head.length, jp, cp, saved);
   return clip(`${head}\n${body}${links}\n${deliver(ctx, linked, nshown, jp, cp, saved, large)}\n(${secsSince(ctx, t0)}s, ${pages} page(s), live)`);
 }
 
@@ -508,6 +508,6 @@ async function ledgerRecipe(ctx: Ctx, r: Recipe, vals: Vals, flt: string, post: 
   if (!shown.length && !raw.length) return `(no ledger rows for these tenants${since || until ? " in that date range" : ""})\nScope: ${scope}`;
   const linked = withLinks(ctx, shown), [jp, cp] = save(ctx, name, raw, linked);
   const head = `Tenants/{id}/Transactions: ${nrecAll} of ${totalUnknown ? "an unknown number of" : totalAll} record(s) for ${tenants.length} tenant(s). Scope: ${scope}`;
-  const [lim, large] = showPlan(ctx, common.show, shown.length), [body, nshown, links] = fitLinked(ctx, shown, linked, lim, null, MAX_TEXT - INLINE_RESERVE - head.length, cp, linked);
+  const [lim, large] = showPlan(ctx, common.show, shown.length), [body, nshown, links] = fitLinked(ctx, shown, linked, lim, null, MAX_TEXT - INLINE_RESERVE - head.length, jp, cp, linked);
   return clip(`${head}\n${body}${links}\n${deliver(ctx, linked, nshown, jp, cp, linked, large)}\n(${secsSince(ctx, t0)}s, live)`);
 }

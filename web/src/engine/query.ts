@@ -291,7 +291,7 @@ export async function queryOne(ctx: Ctx, resource: string, filters0 = "", kw: Qu
     let sts: Map<string, Cell> | null = new Map();
     if (summary === "rent") { sts = await tenantStatuses(ctx, flat.map((f) => f.get("EntityKeyID"))); summ = summarizeRent(ctx, flat, as_of, sts, sinfo); }
     else summ = summarizeLedger(ctx, flat);
-    noteRecords(ctx, summ, { ctrl: r.ctrl, id: r.id });
+    if (summary !== "rent" || !/EntityType,(?!eq,Tenant\b)/i.test(filters)) noteRecords(ctx, summ, { ctrl: r.ctrl, id: r.id });   // the summary calls every EntityKeyID a TenantID
     [shown, tot, notes] = postProcess(summ, opts);
     notes.unshift(`summary=${summary} of ${flat.length} row(s)${summary === "rent" ? "; total_rent = tenant_portion + subsidy_portion (subsidy IS rent)" : ""}`);
     if (capped) notes.splice(1, 0, `PARTIAL: only ${nrec} of ${totTxt} source rows were read, so the summary is incomplete (add filters)`);
@@ -315,7 +315,7 @@ export async function queryOne(ctx: Ctx, resource: string, filters0 = "", kw: Qu
   const pre = `${lead}${head}\n`;
   const [lim, large] = showPlan(ctx, show, shown.length);
   const saved = withLinks(ctx, summary ? summ : flat), linked = withLinks(ctx, shown);
-  const [body, nshown, links] = fitLinked(ctx, shown, linked, lim, tot, MAX_TEXT - INLINE_RESERVE - pre.length - hint.length, cp, saved);
+  const [body, nshown, links] = fitLinked(ctx, shown, linked, lim, tot, MAX_TEXT - INLINE_RESERVE - pre.length - hint.length, jp, cp, saved);
   let more = "";
   if (nshown < shown.length) {
     const dc = dateCol(fl, orderby);
