@@ -93,6 +93,7 @@ function queryArgs(args: Args) {
   for (const k of ["sort", "orderby"]) if (typeof args[k] === "string")
     args[k] = args[k].split(",").map((c: string) => c.replace(/^\s*[-+]*([\w.]+)\s+(asc|desc)(?:ending)?\s*$/i, (_, f, d) => (d.toLowerCase() === "desc" ? "-" : "") + f)).join(",");
   if (!("limit" in args)) return;
+  if (!(Number(args.limit) > 0)) { delete args.limit; return; }   // 0, -1, "all" = no limit
   const local = ["sort", "group_by", "sum", "where", "first_per", "count_distinct", "summary"].some((k) => args[k]) || /^\s*-(?!.*date)/i.test(String(args.orderby ?? ""));
   const to = local ? "top" : "max_records";
   if (!(to in args)) { args[to] = args.limit; delete args.limit; }
