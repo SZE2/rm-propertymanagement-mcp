@@ -57,6 +57,9 @@ export function parseAnswer(text: string): Parsed {
   return out;
 }
 
+/** The address of a record's page in the Rent Manager web app: the only kind of cell the card turns into a link. */
+export const isRecordLink = (s: string) => /^https:\/\/[a-z0-9-]+\.rmx\.rentmanager\.com\/#\/[a-z]+\/\d+\/details$/.test(s.trim());
+
 /** The main table: the one with the most rows (a report's primary grid, a recipe's result). */
 export function mainBlock(blocks: Block[]): number {
   let best = 0;

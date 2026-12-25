@@ -20,6 +20,7 @@ export type Ctx = {
     Promise<{ status: number; headers: Headers; text: string; bytes?: Uint8Array }>;
   rmBase?: string;         // the Rent Manager base URL (a PDF link Rent Manager returns is fetched only from this host)
   fileCheck?: (url: string) => URL;   // tests only: which signed file links may be fetched (default: https *.rentmanager.com)
+  linkLines?: boolean;     // parts of a bundle: one line about links per table instead of a link in every row
   location?: string;       // this call's location (the tool's location argument), else the user's default
   userLocation?: string;   // the user's default location (RM_LOCATION locally, the signed-in location when hosted)
   fanout: { ids: Set<string>; t0: number };   // per-record call budget window (per user)

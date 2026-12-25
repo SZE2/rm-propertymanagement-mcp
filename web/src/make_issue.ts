@@ -21,7 +21,7 @@ const PHONE = new RegExp(`(?<!${W.slice(0, -1)}.])\\+?\\p{Nd}?[\\s.-]?\\(?\\p{Nd
 const MONEY = /[-($]*\$\s?\p{Nd}[\p{Nd},]*(?:\.\p{Nd}+)?[kKM]?\)?/gu;
 const DIGITS = /\p{Nd}{3,}/gu;
 const HOME = /(?:[A-Za-z]:[\\/]+Users[\\/]+|\/Users\/|\/home\/)[^\s"'`<>|]*/gu;
-const HOST = /[A-Za-z0-9-]+\.api\.rentmanager\.com/giu;
+const HOST = /[A-Za-z0-9-]+\.(api|rmx)\.rentmanager\.com/giu;
 const QUOTED = /"[^"\n]{2,}"|'[^'\n]{2,}'/gu;
 const NAMEPAIR = new RegExp(`(?<!${W})[A-Z][a-z]{1,}(?:[ ]+[A-Z][a-z]{1,}){1,3}(?!${W})`, "gu");
 
@@ -40,7 +40,7 @@ export function collectTerms(root: string): string[] {
 export function scrubText(s0: unknown, terms: string[] = []): string {
   let s = s0 === null || s0 === undefined ? "" : typeof s0 === "string" ? s0 : pyStr(s0 as Cell);
   for (const t of terms) s = s.replace(new RegExp(`(?<![A-Za-z0-9])${RegExp.escape(t)}(?![A-Za-z0-9])`, "giu"), "<redacted>");
-  s = s.replace(EMAIL, "<email>").replace(HOME, "<path>").replace(HOST, "<company>.api.rentmanager.com").replace(QUOTED, "<str>")
+  s = s.replace(EMAIL, "<email>").replace(HOME, "<path>").replace(HOST, "<company>.$1.rentmanager.com").replace(QUOTED, "<str>")
     .replace(PHONE, "<phone>").replace(MONEY, "<amount>").replace(DIGITS, "<n>");
   SAFE_PHRASES.forEach((ph, i) => { s = s.replaceAll(ph, `\0${i}\0`); });
   s = s.replace(NAMEPAIR, (m) => (m.startsWith("ERROR") ? m : "<name>"));

@@ -11,6 +11,7 @@ import { ratio } from "./fuzzy.ts";
 import { dumps, keyOf, parseJson, pyStr, truthy, type Cell, type Dict } from "./py.ts";
 import { cmpStr, flatten } from "./rows.ts";
 import { table } from "./deliver.ts";
+import { noteRecords, placeNote, recordUrl, urlPattern, withLinks } from "./weblinks.ts";
 
 export type Prop = { id: Cell; name: string; short: string; active?: Cell;   // active: raw (Python checks `is False` in one place, truthiness in others)
   aliases: string[]; billing: string[]; address: string; owners: string[] };
@@ -282,19 +283,20 @@ export async function tResolve(ctx: Ctx, term: Cell = "", kind: Cell = "property
   const k = pyStr(kind || "property").toLowerCase().replace(/s+$/, ""), t = pyStr(term);
   if (k === "property") {
     if (!t.trim() || ["all", "*", "list"].includes(t.trim().toLowerCase())) {
-      const ps = await properties(ctx), act = ps.filter(isActive).sort((a, b) => cmpStr(a.name.toLowerCase(), b.name.toLowerCase()));
-      return `${act.length} active properties (of ${ps.length}). id | name | short name:\n${act.map((p) => `${pyStr(p.id)} | ${p.name} | ${p.short}`).join("\n")}`;
+      const all = urlPattern(ctx, "property", "id"), ps = await properties(ctx), act = ps.filter(isActive).sort((a, b) => cmpStr(a.name.toLowerCase(), b.name.toLowerCase()));
+      return `${act.length} active properties (of ${ps.length}). id | name | short name:\n${act.map((p) => `${pyStr(p.id)} | ${p.name} | ${p.short}`).join("\n")}${all ? `\nLinks (the page in Rent Manager): ${all}, with the property's id.${placeNote(ctx)}` : ""}`;
     }
+    const page = (p: Prop) => { const u = recordUrl(ctx, "property", p.id); return u ? ` | ${u}` : ""; };   // the property's page in Rent Manager
     const props = await properties(ctx);
     let m = matchDetail(term, props);
     if (!m.length || m[0][0] < 70) { const u = await unitAddresses(ctx); if (u.size) { const m2 = matchDetail(term, props, 6, u); if (m2.length) m = m2; } }
     if (!m.length) return `No property matches '${t}'. resolve('') lists all.`;
     const src = existsSync(aliasesFile(ctx)) ? "local/aliases.json" : "live /Properties";
-    const rows = m.map(([sc, p, f, x]) => `${sc} | ${pyStr(p.id)} | ${p.name} | ${p.short} | ${f}: ${x}${isActive(p) ? "" : " | INACTIVE"}`).join("\n");
+    const rows = m.map(([sc, p, f, x]) => `${sc} | ${pyStr(p.id)} | ${p.name} | ${p.short} | ${f}: ${x}${isActive(p) ? "" : " | INACTIVE"}${page(p)}`).join("\n");
     if (m[0][0] < CONFIDENT)
       return `No confident match for '${t}' (best score ${m[0][0]} < ${CONFIDENT}). Do NOT guess: ask the user which property they mean. Closest [${src}] ` +
         `(score | PropertyID | name | short | matched field: value):\n${rows}`;
-    return `Matches for '${t}' (score | PropertyID | name | short | matched field: value) [${src}]:\n${rows}${clearMatchNote(m)}`;
+    return `Matches for '${t}' (score | PropertyID | name | short | matched field: value) [${src}]:\n${rows}${placeNote(ctx) && "\n" + placeNote(ctx).trim()}${clearMatchNote(m)}`;
   }
   const cfg = RESOLVE_KINDS[k];
   if (!Object.hasOwn(RESOLVE_KINDS, k)) throw new ToolError("kind must be property, tenant, unit, owner or vendor");
@@ -312,6 +314,7 @@ export async function tResolve(ctx: Ctx, term: Cell = "", kind: Cell = "property
   const list = d as Dict[], tot = totalHeader(h);
   // no total from Rent Manager: a full page of 25 may not be all of them
   const of = tot !== null ? `${list.length} of ${tot}` : list.length < 25 ? `${list.length} of ${list.length}` : `first ${list.length}; more may exist`;
+  const linkedTable = (rows: Map<string, Cell>[]) => { noteRecords(ctx, rows, { model: k[0].toUpperCase() + k.slice(1) }); const l = withLinks(ctx, rows); return table(ctx, l, 25) + (l !== rows && placeNote(ctx) ? "\n" + placeNote(ctx).trim() : ""); };
   let extra = "";
   if (k === "owner") {
     try {
@@ -331,7 +334,7 @@ export async function tResolve(ctx: Ctx, term: Cell = "", kind: Cell = "property
     }).sort((a, b) => cmpStr(pyStr(a.get("property") ?? "").toLowerCase(), pyStr(b.get("property") ?? "").toLowerCase()) || cmpStr(pyStr(a.get("unit") ?? ""), pyStr(b.get("unit") ?? "")));
     return `unit matches for '${t}' (${of}). "occupancy now" is Rent Manager's current status ` +
       `(vacant includes units reserved by a prospect or on a status hold); for another date use vacant_units or rent_roll. ` +
-      `If several properties have this unit, ask which one or pass property=:\n${table(ctx, rows, 25)}`;
+      `If several properties have this unit, ask which one or pass property=:\n${linkedTable(rows)}`;
   }
-  return `${k} matches for '${t}' (${of}):\n${table(ctx, list.map((x) => flatten(x)), 25)}${extra}`;
+  return `${k} matches for '${t}' (${of}):\n${linkedTable(list.map((x) => flatten(x)))}${extra}`;
 }

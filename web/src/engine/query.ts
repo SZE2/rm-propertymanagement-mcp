@@ -5,7 +5,7 @@ import path from "node:path";
 import type { Ctx } from "./context.ts";
 import { chargeFamily, loadChargeFamilies, type Families } from "./charges.ts";
 import { expandDates, parseDate } from "./dates.ts";
-import { clip, deliver, fitTable, liftNotice, MAX_TEXT, INLINE_RESERVE, save, showPlan } from "./deliver.ts";
+import { clip, deliver, liftNotice, MAX_TEXT, INLINE_RESERVE, save, showPlan } from "./deliver.ts";
 import { ToolError } from "./errors.ts";
 import { api, apiError, capKind, capLine, checkFanout, fetchOrdered, fetchRows, isCapped, knownTotal, rowLimit, totalHeader } from "./fetch.ts";
 import { allScopeLabel, properties } from "./props.ts";
@@ -13,6 +13,7 @@ import { fixed, keyOf, num, pyStr, round, truthy, type Cell, type Dict } from ".
 import { findResource, fetchPostCols, normalizeIn, splitTop, today, validate, type Resource } from "./resource.ts";
 import { cmpStr, flattenRows, pySum, postProcess, type Row } from "./rows.ts";
 import { concepts, modelInfo } from "./spec.ts";
+import { fitLinked, linkField, noteRecords, withLinks } from "./weblinks.ts";
 
 const seconds = (ctx: Ctx, t0: number) => fixed((ctx.now().getTime() - t0) / 1000, 1);
 const families = (ctx: Ctx): Families | null => loadChargeFamilies(path.join(ctx.dataDir, "local", "charge_types.json"));
@@ -253,6 +254,8 @@ export async function queryOne(ctx: Ctx, resource: string, filters0 = "", kw: Qu
     else if (!lsort && (!order || order === mrfCol)) newestCol = mrfCol || (order ? "" : dateCol(fl || modelDateFields(ctx, r.model).join(","), ""));
     if (newestCol && fl && !fl.split(",").filter(Boolean).includes(newestCol)) newestCol = "";
   }
+  const linkKey = summary || group_by || count_distinct ? "" : linkField(ctx, r.model, fl);   // the ID a link needs, fetched but not shown
+  if (linkKey) params.fields = `${fl},${linkKey}`;
   let res;
   try { res = await fetchOrdered(ctx, r.path, params, { maxRecords, pageSize: page_size, parallel, onPages: (n) => checkFanout(ctx, {}, n, allow_fanout), newestCol, partialOk: true }); }
   catch (e) {
@@ -267,6 +270,8 @@ export async function queryOne(ctx: Ctx, resource: string, filters0 = "", kw: Qu
   const kt = knownTotal(rowsObj, total), capped = isCapped(rowsObj, total, nrec), totTxt = kt === null ? "an unknown number of" : String(kt);
   const preExplode = flat.length !== nrec ? `${nrec} row(s) spread over ${flat.length} lines: one line per child of a one-to-many embed, parent columns repeated` : "";
   for (const f of flat) for (const k of fl.split(",").filter(Boolean)) if (!f.has(k)) f.set(k, null);   // requested fields always present as columns
+  noteRecords(ctx, flat, { model: r.model, ctrl: r.ctrl, id: r.id });
+  if (linkKey) for (const f of flat) f.delete(linkKey);
   if (lsort) sort = sort || lsort;
   const preNotes = mrfIgnored ? [mrfIgnored] : [];
   if (preExplode) preNotes.push(preExplode);
@@ -286,6 +291,7 @@ export async function queryOne(ctx: Ctx, resource: string, filters0 = "", kw: Qu
     let sts: Map<string, Cell> | null = new Map();
     if (summary === "rent") { sts = await tenantStatuses(ctx, flat.map((f) => f.get("EntityKeyID"))); summ = summarizeRent(ctx, flat, as_of, sts, sinfo); }
     else summ = summarizeLedger(ctx, flat);
+    if (summary !== "rent" || flat.every((f) => /^tenant$/i.test(pyStr(f.get("EntityType") ?? "")))) noteRecords(ctx, summ, { ctrl: r.ctrl, id: r.id });   // the summary calls every EntityKeyID a TenantID
     [shown, tot, notes] = postProcess(summ, opts);
     notes.unshift(`summary=${summary} of ${flat.length} row(s)${summary === "rent" ? "; total_rent = tenant_portion + subsidy_portion (subsidy IS rent)" : ""}`);
     if (capped) notes.splice(1, 0, `PARTIAL: only ${nrec} of ${totTxt} source rows were read, so the summary is incomplete (add filters)`);
@@ -294,10 +300,10 @@ export async function queryOne(ctx: Ctx, resource: string, filters0 = "", kw: Qu
       if (sts === null) notes.push("tenant status could not be checked (moved-out tenants with open-ended charges are not flagged)");
       if (sinfo.stale) notes.push(`${sinfo.stale} tenant(s) already moved out still have an OPEN-ENDED rent charge (note column); their rent may be stale`);
     }
-    [jp, cp] = save(ctx, save_as || r.path.replace(/^\/+|\/+$/g, "").replaceAll("/", "_") + "_summary", raw, summ);
+    [jp, cp] = save(ctx, save_as || r.path.replace(/^\/+|\/+$/g, "").replaceAll("/", "_") + "_summary", raw, withLinks(ctx, summ));
   } else {
     [shown, tot, notes] = postProcess(flat, { ...opts, newest_first: mrfCol && !sort && !group_by ? mrfCol : undefined });
-    [jp, cp] = save(ctx, save_as || r.path.replace(/^\/+|\/+$/g, "").replaceAll("/", "_"), raw, flat);
+    [jp, cp] = save(ctx, save_as || r.path.replace(/^\/+|\/+$/g, "").replaceAll("/", "_"), raw, withLinks(ctx, flat));
   }
   if ((first_per || lsort) && !mrfCol && !summary && capped && !gotNewest)
     preNotes.push(`INCOMPLETE: ${first_per ? "first_per" : "descending sort"} applied to only ${nrec} of ${totTxt} rows (max_records cap): raise max_records or add filters`);
@@ -308,11 +314,12 @@ export async function queryOne(ctx: Ctx, resource: string, filters0 = "", kw: Qu
   const hint = fl || group_by || columns || !flat.length || summary ? "" : "\nTip: pass fields='A,B,C' to limit columns (faster, larger pages).";
   const pre = `${lead}${head}\n`;
   const [lim, large] = showPlan(ctx, show, shown.length);
-  const [body, nshown] = fitTable(ctx, shown, lim, tot, MAX_TEXT - INLINE_RESERVE - pre.length - hint.length);
+  const saved = withLinks(ctx, summary ? summ : flat), linked = withLinks(ctx, shown);
+  const [body, nshown, links] = fitLinked(ctx, shown, linked, lim, tot, MAX_TEXT - INLINE_RESERVE - pre.length - hint.length, jp, cp, saved);
   let more = "";
   if (nshown < shown.length) {
     const dc = dateCol(fl, orderby);
     if (dc && !(mrfCol || sort || summary)) more = `\n(rows are in the API's order, not newest first; for the newest first add most_recent_first=true or sort='-${dc}')`;
   }
-  return clip(`${pre}${body}${more}\n${deliver(ctx, shown, nshown, jp, cp, summary ? summ : flat, large)}\n(${seconds(ctx, t0)}s, ${pages} page(s), live)${hint}`);
+  return clip(`${pre}${body}${more}${links}\n${deliver(ctx, linked, nshown, jp, cp, saved, large)}\n(${seconds(ctx, t0)}s, ${pages} page(s), live)${hint}`);
 }

@@ -31,6 +31,11 @@ export function maskRows(ctx: Ctx, rows: Row[]): Row[] {
   return rows.map((r) => new Map([...r].map(([k, v]) => [k, piiKey(k) && !isDict(v) && !Array.isArray(v) ? maskValue(v) : v])));
 }
 
+// ---- links to record pages (weblinks.ts): a column named <type>_link whose cells are whole addresses, never cut
+export const WEB_URL = /^https:\/\/[a-z0-9-]+\.rmx\.rentmanager\.com\/#\/[a-z]+\/\d+\/details$/;
+export const linkColumn = (cols: string[]) => cols.find((c) => /^[a-z_]+_link$/.test(c));
+const cellText = (c: string, v: Cell | undefined) => (typeof v === "string" && c.endsWith("_link") && WEB_URL.test(v) ? v : fmt(v));
+
 /** The inline table: '|'-separated, columns that are empty in every shown row dropped, an optional TOTAL line. */
 export function table(ctx: Ctx, rows0: Row[], limit = SHOW_ROWS, total0: Row | null = null): string {
   if (!rows0.length) return "(no rows)";
@@ -40,7 +45,7 @@ export function table(ctx: Ctx, rows0: Row[], limit = SHOW_ROWS, total0: Row | n
   for (const r of shown) for (const k of r.keys()) if (!seen.has(k)) { seen.add(k); cols.push(k); }
   const kept = cols.filter((c) => shown.some((r) => { const v = r.get(c); return !(v === null || v === undefined || v === "" || v === "[]"); }));
   if (kept.length) cols = kept;
-  const lines = [cols.join("|"), ...shown.map((r) => cols.map((c) => fmt(r.get(c))).join("|"))];
+  const lines = [cols.join("|"), ...shown.map((r) => cols.map((c) => cellText(c, r.get(c))).join("|"))];
   if (total && total.size) lines.push(cols.map((c, i) => fmt(total.has(c) ? total.get(c) : i === 0 ? "TOTAL" : "")).join("|"));
   return lines.join("\n");
 }
@@ -207,12 +212,23 @@ export function readResult(ctx: Ctx, resultIdArg: unknown, offset: unknown = 0, 
   if (start >= n) throw new ToolError(`offset ${start} is past the end: result ${rid} has ${n} rows (offsets 0-${n - 1}).`);
   const stop = !limit ? n : Math.min(n, start + Math.max(1, Math.trunc(Number(limit))));
   const budget = Math.max(1000, Math.min(Math.trunc(Number(maxChars || PAGE_CHARS)), PAGE_CHARS_MAX));
-  let buf = csvLine(cols, "\n"), i = start;
-  while (i < stop) {   // whole rows until the page budget is used (at least one row)
-    const line = csvLine(cols.map((c) => pageVal(rows[i].get(c))), "\n");
-    if (buf.length + line.length > budget && i > start) break;
-    buf += line; i++;
+  const page = (cs: string[]): [string, number] => {
+    let buf = csvLine(cs, "\n"), i = start;
+    while (i < stop) {   // whole rows until the page budget is used (at least one row)
+      const line = csvLine(cs.map((c) => pageVal(rows[i].get(c))), "\n");
+      if (buf.length + line.length > budget && i > start) break;
+      buf += line; i++;
+    }
+    return [buf, i];
+  };
+  // links to the records' pages come along by themselves, but never at the cost of rows; naming the column always gives them
+  const lc = linkColumn(cols0), asked = lc !== undefined && Boolean(columns) && cols.includes(lc), has = lc !== undefined && rows.some((r) => WEB_URL.test(pyStr(r.get(lc) ?? "")));
+  let [buf, i] = page(cols), linkNote = "";
+  if (has && !asked) {
+    const plain = cols.filter((c) => c !== lc), [b1, i1] = page(plain), [b2, i2] = page([...plain, lc!]);
+    if (i2 >= i1) [buf, i] = [b2, i2];
+    else { [buf, i] = [b1, i1]; linkNote = ` Add ${lc} to columns= for each row's page in Rent Manager.`; }
   }
   const next = i < n ? `Next: read_result(result_id='${rid}', offset=${i}${columns ? `, columns='${pyStr(columns as Cell)}'` : ""})` : `All ${n} rows delivered.`;
-  return `Result ${rid}: rows ${start + 1}-${i} of ${n} as CSV (saved ${fmtTime(statSync(p).mtime)}; the saved result, not re-queried):\n${buf.replace(/\n+$/, "")}\nEND OF PAGE rows ${start + 1}-${i} of ${n}. ${next}`;
+  return `Result ${rid}: rows ${start + 1}-${i} of ${n} as CSV (saved ${fmtTime(statSync(p).mtime)}; the saved result, not re-queried):\n${buf.replace(/\n+$/, "")}\nEND OF PAGE rows ${start + 1}-${i} of ${n}. ${next}${linkNote}`;
 }

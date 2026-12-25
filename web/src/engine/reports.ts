@@ -5,7 +5,7 @@ import path from "node:path";
 import { readFileSync } from "node:fs";
 import type { Ctx } from "./context.ts";
 import { parseDate } from "./dates.ts";
-import { clip, deliver, fitTable, INLINE_RESERVE, MAX_TEXT, save, showPlan, table } from "./deliver.ts";
+import { clip, deliver, INLINE_RESERVE, MAX_TEXT, save, showPlan, table } from "./deliver.ts";
 import { NotRun, ToolError } from "./errors.ts";
 import { api, apiError, isOom } from "./fetch.ts";
 import { suggest } from "./fuzzy.ts";
@@ -15,6 +15,7 @@ import { scopeFromFilters } from "./query.ts";
 import { splitTop, today } from "./resource.ts";
 import { flatten, postProcess, type Row } from "./rows.ts";
 import { index, readJson, type Report, type ReportParam } from "./spec.ts";
+import { fitLinked, noteRecords, withLinks } from "./weblinks.ts";
 import { searchSpec } from "../tools/search.ts";
 
 const OOM_PREFIX = "Rent Manager ran out of memory on this request (its limit, not a bug here). Narrow it: date range, property, tenant, fewer embeds. ";
@@ -320,10 +321,11 @@ async function runReport(ctx: Ctx, rep: Report, a: ReportArgs, label: string | n
   if (!gname) { let best = -1; for (const [k, v] of flatAll) if (v.length > best) { best = v.length; gname = k; } }
   if (!flatAll.has(gname)) throw new ToolError(`No grid '${gname}'. Grids: ${[...flatAll.keys()].join(", ")}`);
   const main = flatAll.get(gname)!;
+  noteRecords(ctx, main, { report: rep.name, params });
   let [shown, tot, notes] = postProcess(main, { columns: a.columns, rename: a.rename ?? undefined, group_by: a.group_by, sum_cols: a.sum, sort: a.sort, top: a.top, where: a.where });
   opts.rows = shown;   // the facts source for recipes: post-processed rows, before the display limit
   if (opts.no_total) tot = null;
-  const [jp, cp] = save(ctx, a.save_as || label || rep.name, d, main);
+  const saved = withLinks(ctx, main), linked = withLinks(ctx, shown), [jp, cp] = save(ctx, a.save_as || label || rep.name, d, saved);
   const out = [...lead, `Report ${rep.name} (id ${rep.id}): ${gname} has ${main.length} row(s)${notes.length ? "; " + notes.join("; ") : ""}. Scope: ${scope || "n/a"}`];
   if (!direct) out.push(`Parameters: ${q || "(defaults)"}`);
   out.push(...info());
@@ -332,7 +334,7 @@ async function runReport(ctx: Ctx, rep: Report, a: ReportArgs, label: string | n
   for (const [k, v] of flatAll) if (k !== gname && v.length > 0 && v.length <= 5 && !opts.no_small_grids) out.push(`${k}:\n${table(ctx, v, 5)}`);
   if (main.length && !(a.columns || a.group_by)) out.push("Columns: " + [...main[0].keys()].slice(0, 60).join(", "));
   const [lim, large] = showPlan(ctx, a.show, shown.length);
-  const [body, nshown] = fitTable(ctx, shown, lim, tot, MAX_TEXT - INLINE_RESERVE - out.join("\n").length);
-  out.push(body, deliver(ctx, shown, nshown, jp, cp, main, large), `(${secs()}s, live)`);
+  const [body, nshown, links] = fitLinked(ctx, shown, linked, lim, tot, MAX_TEXT - INLINE_RESERVE - out.join("\n").length, jp, cp, saved);
+  out.push(body + links, deliver(ctx, linked, nshown, jp, cp, saved, large), `(${secs()}s, live)`);
   return clip(out.join("\n") + auditNoteFor(rep.name));
 }

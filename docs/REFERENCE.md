@@ -11,6 +11,23 @@ Just ask. The server tells Claude its fast path:
 `resolve` turns property nicknames into IDs (`resolve('')` lists them) and finds tenants/units/owners/vendors by name.
 Every answer states its **Scope** (one property or all). Replies are size-capped (about 9,000 characters). A long result shows its first rows (only 10 when it has over 1,000 rows; set `show` to see more) and starts with a `MORE:` line with two ways to get the rest: `read_result(result_id, offset)` pages the full table as CSV through the MCP connection (works in every client, including ones that cannot see this computer's disk), or the saved file in `out/` (JSON + CSV) for agents whose file tools run on this computer. `RM_DELIVERY=mcp` hides the local paths (only `read_result` is offered), `RM_DELIVERY=file` offers only the path.
 
+## Links to Rent Manager
+Rows that name a record end with a link to its page in the Rent Manager web app: `https://<company>.rmx.rentmanager.com/#/<page>/<ID>/details`. The table of record types is `PAGES` in `web/src/engine/weblinks.ts`.
+
+| Record | Page | ID used | Status |
+| --- | --- | --- | --- |
+| Property, unit, tenant, prospect, owner, vendor | `properties`, `units`, `tenants`, `prospects`, `owners`, `vendors` | `PropertyID`, `UnitID`, ... | confirmed |
+| Journal | `journals` | `JournalID` (not the J number) | confirmed |
+| Bill | `bills` | `ID` | confirmed |
+| Check, bank deposit | `checks`, `deposits` | `ID`, `DepositID` | best guess |
+| Service issue, loan payable, invoice, purchase order | `servicemanagerissues`, `loanspayable`, `invoices`, `purchaseorders` | their own ID | best guess |
+| Lease, charge, credit, payment | none; the tenant's page when the row names the tenant | | |
+| Credit card charge | none | | |
+
+"Confirmed" means the page was opened and showed the record with that ID. "Best guess" means the page exists but its content was not checked; answers say so. In report rows the `Hyperlink` column names the record: `2` tenant, `8` prospect, `9` owner, `10` bill, `11` check, `12` journal (`12:<JournalID>|<J number>`), `13` bank deposit, `15` credit card charge (no link).
+
+Good to know: Rent Manager asks you to sign in first if needed, then opens the record. Your own Rent Manager rights apply. The web address cannot name a location, so a link opens in the location you are using in Rent Manager; results from a location other than the default have no links. A long table may give one line about links instead of a link in every row; `read_result` with the link column in `columns` always gives them.
+
 ## Date filters and missing dates
 `query` and `count` validate literal `null` values against the downloaded field types, including nested model paths. A `DateTime?` field can be absent in a returned row, but this does not make `EndDate,eq,null` a supported date filter: Rent Manager tries to parse the value as a date. These comparisons are rejected locally, including `ne` and null members of `in`, `ni` or `bt`. Use a real date such as `EndDate,ge,2026-01-01` instead.
 
