@@ -27,7 +27,7 @@ export const recordsOf = (r: Row) => records.get(r);
 export const setRecords = (r: Row, x: Records) => { records.set(r, x); };
 export const carryRecords = <T extends Row>(from: Row, to: T): T => { const x = records.get(from); if (x) records.set(to, x); return to; };
 /** Which record types a group_by column can name: a grouped row is about a record only if the column names its type. */
-const NAMES: [RegExp, string[]][] = [[/tenant|customer|resident|^Accounts?(Account)?(Name|ID)?$/i, ["tenant", "prospect", "owner"]], [/prospect/i, ["prospect"]], [/owner/i, ["owner"]], [/vendor|payee/i, ["vendor"]],
+const NAMES: [RegExp, string[]][] = [[/tenant|customer|resident|^Accounts(Account)?(Name|ID)$/i, ["tenant", "prospect", "owner"]], [/prospect/i, ["prospect"]], [/owner/i, ["owner"]], [/vendor|payee/i, ["vendor"]],
   [/unit(?!.*(type|status|count))|^SubEntities/i, ["unit"]], [/prop(?!.*(type|group|status))|^Entities/i, ["property"]], [/journal/i, ["journal"]], [/bill/i, ["bill"]], [/check/i, ["check"]], [/deposit/i, ["deposit"]]];
 const namedBy = (cols: string[]) => new Set(cols.flatMap((c) => NAMES.filter(([re]) => re.test(c)).flatMap(([, t]) => t)));
 

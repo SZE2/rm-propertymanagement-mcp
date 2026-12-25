@@ -83,7 +83,7 @@ export function noteRecords(ctx: Ctx, rows: Row[], src: { model?: string; ctrl?:
     if (r.has("isprospect")) add(["true", "1"].includes(pyStr(pros ?? "").toLowerCase()) ? "prospect" : ["false", "0"].includes(pyStr(pros ?? "").toLowerCase()) ? "tenant" : undefined, acct);
     else if (tenants) add("tenant", acct);
     const kind = { tenant: "tenant", prospect: "prospect" }[pyStr(r.get("EntityType") ?? r.get("AccountType") ?? "").toLowerCase()];
-    if (kind) add(kind, r.get("EntityKeyID") ?? r.get("AccountID"));
+    if (kind) { add(kind, r.get("EntityKeyID") ?? r.get("AccountID")); if (!nearer) first ??= kind; }   // the row says itself whose it is
     for (const [type, cols] of COLUMNS) for (const c of cols) add(type, r.get(c));
     if (PROPERTY_REPORT.test(rep)) { add("unit", r.get("SubEntitiesSubEntityID")); add("property", r.get("EntitiesEntityID")); }
     if (parent) add(parent, src.id!);
@@ -105,6 +105,8 @@ export function withLinks(ctx: Ctx, rows: Row[]): Row[] {
   return rows.map((r, i) => { const m: Row = new Map(r); m.set(col, recs[i] ? pageUrl(base, recs[i]) : null); carryRecords(r, m); return m; });
 }
 
+/** Said with the links when a default location is set: the web address cannot name one. */
+export const placeNote = (ctx: Ctx) => (webBase(ctx) && ctx.userLocation ? " Links open in the location selected in Rent Manager." : "");
 /** Names the best-guess types among these links ("" when all are confirmed). */
 export function guessNote(urls: Iterable<string>): string {
   const bad = new Set<string>();
@@ -118,7 +120,7 @@ export function fitLinked(ctx: Ctx, shown: Row[], linked: Row[], limit: number, 
   const [body, n] = fitTable(ctx, shown, limit, total, budget);
   if (linked === shown || !n) return [body, n, ""];
   const col = linkColumn([...linked[0].keys()])!, urls = linked.map((r) => pyStr(r.get(col) ?? "")), some = urls.filter(Boolean);   // every row, also those not shown
-  const guess = guessNote(some) + (ctx.userLocation ? " Links open in the location selected in Rent Manager." : ""), type = col.replace(/_link$/, "").replace("_", " ");
+  const guess = guessNote(some) + placeNote(ctx), type = col.replace(/_link$/, "").replace("_", " ");
   if (urls.length > 1 && some.length === urls.length && new Set(some).size === 1) return [body, n, `\nOpen in Rent Manager (${type}): ${some[0]}${guess}`];
   if (!ctx.linkLines) {
     const [full, m] = fitTable(ctx, linked, limit, total, budget);
