@@ -92,6 +92,11 @@ export function rowLimit(ctx: Ctx, maxRecords: unknown = 0, hard = false) {
 
 const OOM_LADDER = [1000, 500, 250, 100, 50];
 const CHRONO_DEFAULT = new Set(["transactions"]);   // the API cannot sort these but returns them oldest first
+/** An eq/in clause on an ID, one of a linked record first (BillDetails.UnitID,eq,7): [, clause, field]. */
+function idClause(filters: string): RegExpMatchArray | null {
+  const all = [...filters.matchAll(/(?:^|;)\s*(([\w.]*ID)\s*,\s*(?:eq|in)\s*,\s*(?:\([^)]*\)|[^;]*))/g)];
+  return all.find((m) => m[2].includes(".")) ?? all[0] ?? null;
+}
 const aligned = (pos: number, below: number) => OOM_LADDER.find((x) => x < below && pos % x === 0) ?? 0;
 type St = { max: number; total: number | null; oom: boolean; single: Dict | null };
 type Params = Record<string, Cell | undefined>;
@@ -148,7 +153,7 @@ async function pull(ctx: Ctx, path: string, params: Params, chunks: [number, num
   } finally { stop = true; }   // chunks not started yet are skipped (Python cancels them)
 }
 
-export type FetchOpts = { maxRecords?: number; pageSize?: number; parallel?: number; onPages?: (n: number) => void; newestCol?: string; partialOk?: boolean };
+export type FetchOpts = { maxRecords?: number; pageSize?: number; parallel?: number; onPages?: (n: number) => void; newestCol?: string; partialOk?: boolean; size?: number };
 
 /** Paged GET; parallel pages after the first. Returns [rows, total, pages, status]. `params` may be changed (orderingOptions), as before. */
 export async function fetchRows(ctx: Ctx, path: string, orig: Params, o: FetchOpts = {}): Promise<[Rows, number, number, number]> {
@@ -160,21 +165,29 @@ export async function fetchRows(ctx: Ctx, path: string, orig: Params, o: FetchOp
   let total: number | null = null;
   const chrono = CHRONO_DEFAULT.has(path.split("?")[0].replace(/\/+$/, "").split("/").pop()!.toLowerCase());
   if (chrono && params.orderingOptions) { delete params.orderingOptions; orig.orderingOptions = ""; }
-  if (o.newestCol || (maxRecords > ps && o.onPages)) {   // a big pull: size it first (one cheap call)
-    let r0: Resp;
+  let slowId: ReturnType<typeof idClause> = null;
+  if (o.size !== undefined) total = o.size;   // already counted by the slow read below
+  else if (o.newestCol || (maxRecords > ps && o.onPages)) {   // a big pull: size it first (one cheap call)
+    let r0: Resp | null = null;
     const p0 = { ...params, pageSize: 1n, pageNumber: 1n }; delete (p0 as Params).orderingOptions;
     try { r0 = await api(ctx, path, p0, 10); }
     catch (e) {
-      if (e instanceof ToolError && e.message.startsWith("Too large to size")) { const h = reportHint(ctx.specDir, path); throw new ToolError(`${e.message}${h ? ` Built-in report that covers this: ${h}.` : ""}`); }
-      throw e;
+      const slow = e instanceof ToolError && e.message.startsWith("Too large to size");
+      // Filters on an ID (mostly of a linked record) can take Rent Manager 10-25 s and still match few rows: when one page is enough, read it.
+      if (slow && maxRecords <= ps) slowId = idClause(pyStr(params.filters ?? ""));
+      if (slowId) { /* read below; its reply carries the count */ }
+      else if (slow) { const h = reportHint(ctx.specDir, path); throw new ToolError(`${(e as Error).message}${h ? ` Built-in report that covers this: ${h}.` : ""}`); }
+      else throw e;
     }
-    const [s0, h0, d0] = r0;
-    if (s0 === 204) return [mkRows(), 0, 1, s0];
-    if (isOom(s0, d0)) throw new RMOutOfMemory(oomMessage(ctx, path));
-    if (s0 !== 200) throw new ToolError(apiError(s0, d0));
-    if (Array.isArray(d0) && totalHeader(h0) !== null) {
-      total = totalHeader(h0)!;
-      if (o.onPages && !(o.newestCol && total > maxRecords)) o.onPages(Math.ceil(Math.min(total, maxRecords) / ps));
+    if (r0) {
+      const [s0, h0, d0] = r0;
+      if (s0 === 204) return [mkRows(), 0, 1, s0];
+      if (isOom(s0, d0)) throw new RMOutOfMemory(oomMessage(ctx, path));
+      if (s0 !== 200) throw new ToolError(apiError(s0, d0));
+      if (Array.isArray(d0) && totalHeader(h0) !== null) {
+        total = totalHeader(h0)!;
+        if (o.onPages && !(o.newestCol && total > maxRecords)) o.onPages(Math.ceil(Math.min(total, maxRecords) / ps));
+      }
     }
   }
   if (o.newestCol && total !== null && total > maxRecords) {   // the NEWEST rows: the last pages of the ascending date sort
@@ -193,6 +206,7 @@ export async function fetchRows(ctx: Ctx, path: string, orig: Params, o: FetchOp
   let rows0: Cell[];
   try { rows0 = await chunk(ctx, path, params, 0, ps, st); }
   catch (e) {
+    if (slowId && e instanceof ToolError && e.message.startsWith("Rent Manager did not answer")) throw new ToolError(slowIdMessage(slowId));
     if (!(e instanceof RMOutOfMemory) || !(e.rows.length && o.partialOk)) throw e;
     const r0 = mkRows(e.rows); r0.partial = e.message;
     return [r0, st.total || e.rows.length, 1, 200];
@@ -200,6 +214,8 @@ export async function fetchRows(ctx: Ctx, path: string, orig: Params, o: FetchOp
   if (st.single !== null) { const r = mkRows(); r.single = st.single; return [r, 1, 1, 200]; }
   if (!rows0.length && !st.total) return [mkRows(), 0, 1, 204];
   if (st.total === null && total === null) return readToEnd(ctx, path, params, o, rows0, ps, maxRecords, st, chrono);
+  if (slowId && o.newestCol && st.total !== null && st.total > maxRecords)   // more than one page after all: now the count is known, take the newest rows
+    return fetchRows(ctx, path, orig, { ...o, pageSize: st.max, size: st.total });
   total = st.total ?? total ?? rows0.length;
   const rows = mkRows(rows0), want = Math.min(total, maxRecords), pages = Math.ceil(want / ps);
   o.onPages?.(pages);
@@ -213,6 +229,13 @@ export async function fetchRows(ctx: Ctx, path: string, orig: Params, o: FetchOp
   rows.rows.length = Math.min(rows.rows.length, maxRecords);
   rows.chrono = chrono;
   return [rows, total, pages, 200];
+}
+
+/** The ID filter was too slow even for a full read: say which one, and the route that avoids it. */
+function slowIdMessage([, clause, field]: RegExpMatchArray): string {
+  const way = field.includes(".") ? `filter on the record's own fields instead (e.g. a short date range) and keep the matching lines here with where='${clause.length > 80 ? `${field},in,(...)` : clause}'`
+    : "add a short date range, or use a built-in report (list_reports)";
+  return `Rent Manager did not answer within ${DEFAULT_TIMEOUT_S}s: the filter on ${field} is the likely cause. Adding more filters next to it may not help; ${way}.`;
 }
 
 /** No total from Rent Manager: request the next page while the last one was full and the cap is not reached (one page at a time,
