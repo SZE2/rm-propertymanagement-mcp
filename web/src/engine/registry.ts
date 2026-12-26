@@ -15,6 +15,7 @@ import { tCount, tQuery, type QueryKw } from "./query.ts";
 import { flattenRecipeArgs, hasPeriod, loadRecipes, recipeCatalog, recipeKey, recipeSpec, tFindRecipe, unknownRecipeMsg, jsonStr } from "./recipes.ts";
 import { tRunRecipe } from "./recipe_run.ts";
 import { tListReports, tReportInfo, tRunReport } from "./reports.ts";
+import { whereProblem } from "./rows.ts";
 import { readJson } from "./spec.ts";
 import { describeModel } from "../tools/describe.ts";
 import { enumValues } from "../tools/enums.ts";
@@ -125,6 +126,8 @@ export async function callTool(ctx0: Ctx, name: string, args0: Args = {}): Promi
   if (bad.length) throw new ToolError(`Unknown argument(s) ${repr(bad)}. Allowed: ${[...Object.keys(def.properties), "location"].filter((k) => !HIDDEN.has(k)).join(", ")}`);
   const missing = def.positional.filter((k) => !(k in args));   // the engine's own TypeError for a missing required argument
   if (missing.length) throw new TypeError(`${def.fn}() missing ${missing.length} required positional argument${missing.length > 1 ? "s" : ""}: ${missing.map((k) => `'${k}'`).join(missing.length > 2 ? ", " : " and ").replace(/, ('[^']*')$/, ", and $1")}`);
+  const badWhere = typeof args.where === "string" ? whereProblem(args.where) : "";
+  if (badWhere) throw new NotRun(`${badWhere}; nothing was run.`);
   let loc: Loc | null = locArg === undefined || locArg === null || locArg === "" ? null : await resolveLocation(ctx0, locArg);
   if (loc?.default) loc = null;   // the default location needs no override (and keeps local/aliases.json valid)
   const ctx: Ctx = loc ? { ...ctx0, location: loc.id } : ctx0;

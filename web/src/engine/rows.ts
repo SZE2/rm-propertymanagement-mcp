@@ -116,6 +116,13 @@ const round2 = (x: bigint | number) => (typeof x === "bigint" ? x : round(x, 2))
 const orZero = (n: number | null) => (n === null || n === 0 ? 0 : n);   // Python `x or 0.0` (NaN stays NaN)
 
 const END_DATE = /(moveout|todate|enddate|expir|thru|enddt|end_date|lease_?end)/i;
+/** where= operators. Callers are checked by whereProblem() before anything is read; postProcess() itself skips an unknown one. */
+const WHERE_OPS = ["eq", "ne", "gt", "ge", "lt", "le", "ct", "in", "ni"];
+/** What is wrong with a caller's where= ("" = fine): an unknown operator must never come back as if the rows were filtered. */
+export function whereProblem(where: string): string {
+  const bad = where.split(";").filter((w) => w.trim()).map((w) => w.split(",")).find((p) => p.length > 2 && !WHERE_OPS.includes(p[1].trim().toLowerCase()));
+  return bad ? `where: unknown operator '${bad[1].trim()}' in '${bad.join(",").trim()}'. Use Column,op,value with ops ${WHERE_OPS.join(" ")}` : "";
+}
 const splitN = (s: string, sep: string, max: number) => { const p = s.split(sep); return p.length > max + 1 ? [...p.slice(0, max), p.slice(max).join(sep)] : p; };
 const cmpGeneric = (a: number | string, b: number | string) => (typeof a === "number" ? (a < (b as number) ? -1 : a > (b as number) ? 1 : 0) : cmpStr(a, b as string));
 /** list.sort(key=..., reverse=...): stable; reverse keeps ties in their original order, as Python does. */
@@ -139,7 +146,9 @@ export function postProcess(input: Row[], o: PostOpts = {}): [Row[], Row | null,
       if (parts.length !== 3) throw new ToolError("where must be 'Column,op,value' (ops eq ne gt ge lt le ct)");
       const col = parts[0].trim(), op = parts[1].trim().toLowerCase(), val = parts[2].trim();
       if (rows.length && !rows[0].has(col)) throw unknown("where: unknown column", col);
-      const ok = (r: Row) => {
+      const list = op === "in" || op === "ni" ? val.replace(/^\(|\)$/g, "").split(",").map((v) => v.trim()) : null;
+      const ok = (r: Row): boolean => (list ? list.some((v) => test(r, "eq", v)) === (op === "in") : test(r, op, val));
+      const test = (r: Row, op: string, val: string): boolean => {
         const a = r.get(col) ?? null, na = num(a), nv = num(val);
         if (op === "ct") return pyStr(truthy(a) ? a : "").toLowerCase().includes(val.toLowerCase());
         let c: number;

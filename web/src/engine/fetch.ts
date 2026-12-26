@@ -215,7 +215,8 @@ export async function fetchRows(ctx: Ctx, path: string, orig: Params, o: FetchOp
   if (!rows0.length && !st.total) return [mkRows(), 0, 1, 204];
   if (st.total === null && total === null) return readToEnd(ctx, path, params, o, rows0, ps, maxRecords, st, chrono);
   if (slowId && o.newestCol && st.total !== null && st.total > maxRecords)   // more than one page after all: now the count is known, take the newest rows
-    return fetchRows(ctx, path, orig, { ...o, pageSize: st.max, size: st.total });
+    try { return await fetchRows(ctx, path, orig, { ...o, pageSize: st.max, size: st.total }); }
+    catch (e) { throw e instanceof ToolError && e.message.startsWith("Rent Manager did not answer") ? new ToolError(slowIdMessage(slowId)) : e; }
   total = st.total ?? total ?? rows0.length;
   const rows = mkRows(rows0), want = Math.min(total, maxRecords), pages = Math.ceil(want / ps);
   o.onPages?.(pages);
@@ -233,9 +234,9 @@ export async function fetchRows(ctx: Ctx, path: string, orig: Params, o: FetchOp
 
 /** The ID filter was too slow even for a full read: say which one, and the route that avoids it. */
 function slowIdMessage([, clause, field]: RegExpMatchArray): string {
-  const way = field.includes(".") ? `filter on the record's own fields instead (e.g. a short date range) and keep the matching lines here with where='${clause.length > 80 ? `${field},in,(...)` : clause}'`
-    : "add a short date range, or use a built-in report (list_reports)";
-  return `Rent Manager did not answer within ${DEFAULT_TIMEOUT_S}s: the filter on ${field} is the likely cause. Adding more filters next to it may not help; ${way}.`;
+  const way = field.includes(".") ? `Adding more filters next to it may not help; filter on the record's own fields instead (e.g. a short date range) and keep the matching lines here with ${clause.length > 80 ? "that same clause in where=" : `where='${clause}'`}.`
+    : "Use a shorter date range, or a built-in report (list_reports).";
+  return `Rent Manager did not answer within ${DEFAULT_TIMEOUT_S}s: the filter on ${field} is the likely cause. ${way}`;
 }
 
 /** No total from Rent Manager: request the next page while the last one was full and the cap is not reached (one page at a time,
