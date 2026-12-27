@@ -115,7 +115,7 @@ export function pySum(items: Iterable<bigint | number>): bigint | number {
 const round2 = (x: bigint | number) => (typeof x === "bigint" ? x : round(x, 2));
 const orZero = (n: number | null) => (n === null || n === 0 ? 0 : n);   // Python `x or 0.0` (NaN stays NaN)
 
-const END_DATE = /(moveout|todate|enddate|expir|thru|enddt|end_date|lease_?end)/i;
+export const END_DATE = /(moveout|todate|enddate|expir|thru|enddt|end_date|lease_?end)/i;
 /** where= operators. Callers are checked by whereProblem() before anything is read; postProcess() itself skips an unknown one. */
 const WHERE_OPS = ["eq", "ne", "gt", "ge", "lt", "le", "ct", "in", "ni"];
 /** The values of an in/ni list: (7,8) | 7,8 | [7,8] | ("Smith, John",O'Brien). Quotes around a whole value are dropped; '' = blank. */
