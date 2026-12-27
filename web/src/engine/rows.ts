@@ -116,6 +116,23 @@ const round2 = (x: bigint | number) => (typeof x === "bigint" ? x : round(x, 2))
 const orZero = (n: number | null) => (n === null || n === 0 ? 0 : n);   // Python `x or 0.0` (NaN stays NaN)
 
 const END_DATE = /(moveout|todate|enddate|expir|thru|enddt|end_date|lease_?end)/i;
+/** where= operators. Callers are checked by whereProblem() before anything is read; postProcess() itself skips an unknown one. */
+const WHERE_OPS = ["eq", "ne", "gt", "ge", "lt", "le", "ct", "in", "ni"];
+/** The values of an in/ni list: (7,8) | 7,8 | [7,8] | ("Smith, John",O'Brien). Quotes around a whole value are dropped; '' = blank. */
+function listValues(val: string): string[] {
+  const inner = /^\(.*\)$|^\[.*\]$/s.test(val) ? val.slice(1, -1) : val;
+  return [...inner.matchAll(/\s*(?:"([^"]*)"|'([^']*)')\s*(?=,|$)|[^,]+/g)].filter((m) => (m[1] ?? m[2]) !== undefined || m[0].trim()).map((m) => m[1] ?? m[2] ?? m[0].trim());
+}
+/** What is wrong with a caller's where= ("" = fine): an unknown operator must never come back as if the rows were filtered. */
+export function whereProblem(where: string): string {
+  for (const w of where.split(";").filter((x) => x.trim())) {
+    const p = splitN(w, ",", 2), op = (p[1] ?? "").trim().toLowerCase();
+    if (p.length < 3) continue;   // postProcess() says what is missing
+    if (!WHERE_OPS.includes(op)) return `where: unknown operator '${op}' in '${w.trim()}'. Use Column,op,value with ops ${WHERE_OPS.join(" ")}`;
+    if ((op === "in" || op === "ni") && !listValues(p[2].trim()).length) return `where: empty list in '${w.trim()}'. Give values: ${p[0].trim()},${op},(1,2,3)`;
+  }
+  return "";
+}
 const splitN = (s: string, sep: string, max: number) => { const p = s.split(sep); return p.length > max + 1 ? [...p.slice(0, max), p.slice(max).join(sep)] : p; };
 const cmpGeneric = (a: number | string, b: number | string) => (typeof a === "number" ? (a < (b as number) ? -1 : a > (b as number) ? 1 : 0) : cmpStr(a, b as string));
 /** list.sort(key=..., reverse=...): stable; reverse keeps ties in their original order, as Python does. */
@@ -139,7 +156,9 @@ export function postProcess(input: Row[], o: PostOpts = {}): [Row[], Row | null,
       if (parts.length !== 3) throw new ToolError("where must be 'Column,op,value' (ops eq ne gt ge lt le ct)");
       const col = parts[0].trim(), op = parts[1].trim().toLowerCase(), val = parts[2].trim();
       if (rows.length && !rows[0].has(col)) throw unknown("where: unknown column", col);
-      const ok = (r: Row) => {
+      const list = op === "in" || op === "ni" ? listValues(val) : null;
+      const ok = (r: Row): boolean => (list ? list.some((v) => test(r, "eq", v)) === (op === "in") : test(r, op, val));
+      const test = (r: Row, op: string, val: string): boolean => {
         const a = r.get(col) ?? null, na = num(a), nv = num(val);
         if (op === "ct") return pyStr(truthy(a) ? a : "").toLowerCase().includes(val.toLowerCase());
         let c: number;
