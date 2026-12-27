@@ -289,7 +289,8 @@ async function newestLocally(ctx: Ctx, path: string, params: Params, o: FetchOpt
   try { r = await fetchRows(ctx, path, params, { ...o, newestCol: "", pageSize: 0, maxRecords: LOCAL_NEWEST_MAX }); }
   catch (e) { if (e instanceof ToolError) return null; throw e; }
   const [all, tot] = r, date = (x: Cell) => { const v = x instanceof Map ? x.get(col) : null; return v ? pyStr(v) : ""; };
-  if (all.partial || all.rows.length !== tot || !all.rows.some((x) => date(x))) return null;
+  const dates = all.rows.map(date).filter(Boolean);
+  if (all.partial || all.rows.length !== tot || !dates.length || !dates.every((d) => /^\d{4}-\d\d-\d\d/.test(d))) return null;   // e.g. UpdateUserID is no date
   // a blank end date means still open, so it counts as the newest; any other blank date as the oldest
   const key = (x: Cell) => date(x) || (END_DATE.test(col) ? "\uffff" : "");
   const keyed = all.rows.map((x): [string, Cell] => [key(x), x]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
