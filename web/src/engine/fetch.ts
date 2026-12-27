@@ -234,8 +234,8 @@ export async function fetchRows(ctx: Ctx, path: string, orig: Params, o: FetchOp
 
 /** The ID filter was too slow even for a full read: say which one, and the route that avoids it. */
 function slowIdMessage([, clause, field]: RegExpMatchArray): string {
-  const way = field.includes(".") ? `Adding more filters next to it may not help; filter on the record's own fields instead (e.g. a short date range) and keep the matching lines here with ${clause.length > 80 ? "that same clause in where=" : `where='${clause}'`}.`
-    : "Use a shorter date range, or a built-in report (list_reports).";
+  const way = field.includes(".") ? `Adding more filters next to it may not help; filter on the record's own fields instead (e.g. a short date range) and keep the matching lines here with ${clause.length > 80 ? "that same clause in where=" : `where='${clause.replace(/["']/g, "")}'`}.`
+    : "Use a short date range, or a built-in report (list_reports).";
   return `Rent Manager did not answer within ${DEFAULT_TIMEOUT_S}s: the filter on ${field} is the likely cause. ${way}`;
 }
 
