@@ -264,7 +264,7 @@ export async function queryOne(ctx: Ctx, resource: string, filters0 = "", kw: Qu
     throw e;
   }
   const [rowsObj, total] = res, pages = res[2];
-  if (order && !params.orderingOptions) sort = sort || order;   // the API could not sort this resource
+  if (order && !params.orderingOptions && order !== mrfCol) sort = sort || order;   // the API could not sort this resource (most_recent_first sorts below)
   const raw: Cell = rowsObj.single ?? rowsObj.rows, rows: Cell[] = rowsObj.single ? [rowsObj.single] : rowsObj.rows;
   const nrec = rows.length, flat = flattenRows(rows);
   const kt = knownTotal(rowsObj, total), capped = isCapped(rowsObj, total, nrec), totTxt = kt === null ? "an unknown number of" : String(kt);

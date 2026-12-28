@@ -4,6 +4,7 @@
 import type { Ctx } from "./context.ts";
 import { ToolError } from "./errors.ts";
 import { dumps, parseJson, pyStr, type Cell, type Dict } from "./py.ts";
+import { END_DATE } from "./rows.ts";
 import { reportHint } from "./spec.ts";
 
 export const DEFAULT_TIMEOUT_S = 90;
@@ -277,6 +278,27 @@ async function readToEnd(ctx: Ctx, path: string, params: Params, o: FetchOpts, r
   return [rows, rows.totalKnown ? read : rows.rows.length, pages, 200];
 }
 
+const LOCAL_NEWEST_MAX = 1000;   // one page, also without a fields list
+/** The API cannot sort this resource and the cap cut rows off: when all matches fit in one page, read them and keep the newest by date
+ *  (oldest first, like the API's own newest slice). null = not possible or that read failed; the caller keeps the rows it has. */
+async function newestLocally(ctx: Ctx, path: string, params: Params, o: FetchOpts, [had, total]: [Rows, number, number, number]):
+  Promise<[Rows, number, number, number] | null> {
+  const col = o.newestCol!, n = had.rows.length;
+  if (had.partial || had.single || had.totalKnown === false || total <= n || total > LOCAL_NEWEST_MAX) return null;
+  let r;
+  try { r = await fetchRows(ctx, path, params, { ...o, newestCol: "", pageSize: 0, maxRecords: LOCAL_NEWEST_MAX }); }
+  catch (e) { if (e instanceof ToolError) return null; throw e; }
+  const [all, tot] = r, date = (x: Cell) => { const v = x instanceof Map ? x.get(col) : null; return v ? pyStr(v) : ""; };
+  const dates = all.rows.map(date).filter(Boolean);
+  if (all.partial || all.rows.length !== tot || !dates.length || !dates.every((d) => /^\d{4}-\d\d-\d\d/.test(d))) return null;   // e.g. UpdateUserID is no date
+  // a blank end date means still open, so it counts as the newest; any other blank date as the oldest
+  const key = (x: Cell) => date(x) || (END_DATE.test(col) ? "\uffff" : "");
+  const keyed = all.rows.map((x): [string, Cell] => [key(x), x]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  all.rows = keyed.slice(-Math.max(1, Math.trunc(o.maxRecords ?? 500))).map(([, x]) => x);
+  all.newest = all.orderDropped = true;
+  return r;
+}
+
 /** fetchRows(); if the API rejects orderingOptions for this resource (404 KeyNotFound), retry unsorted (the caller sorts locally). */
 export async function fetchOrdered(ctx: Ctx, path: string, params: Params, o: FetchOpts = {}): Promise<[Rows, number, number, number]> {
   try { return await fetchRows(ctx, path, params, o); }
@@ -286,7 +308,7 @@ export async function fetchOrdered(ctx: Ctx, path: string, params: Params, o: Fe
       params.orderingOptions = "";
       const r = await fetchRows(ctx, path, params, { ...o, newestCol: "" });
       r[0].orderDropped = true;
-      return r;
+      return (o.newestCol && await newestLocally(ctx, path, params, o, r)) || r;
     }
     if (e.message.includes("given key was not present")) throw new ToolError(`${e.message} | ${await diagnoseKeyError(ctx, path, params)}`);
     throw e;
